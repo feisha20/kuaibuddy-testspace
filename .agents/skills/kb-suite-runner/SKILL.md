@@ -14,12 +14,13 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 | 资产 | 用途 | 路径 |
 |---|---|---|
 | 测试集定义 | 用例目录、固定提示词、接口契约与双/四方验收标准（单真源） | [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) |
+| 参数化执行引擎 | 跨环境统一调度 `CASE-01`～`CASE-10`、并行隔离 `CASE-08` 与配置注入 | [run_suite.py](scripts/run_suite.py) |
 | 固定报告模板 | 含能力图谱、环境配置 6 格、AI 总结与用例抽屉的数据驱动单文件 HTML | [kb-suite-001-report.html](assets/kb-suite-001-report.html) |
 | 报告校验与渲染器 | Markdown 真源解析、JSON Schema 校验、多 Run 合并与双槽安全注入 | [render_suite_report.py](scripts/render_suite_report.py) |
 | 报告数据样例 | `kb-suite-001-report.v1` 四态结构参考（非实测结果） | [kb-suite-001-report-sample.json](../../../tests/data/kb-suite-001-report-sample.json) |
 | 多环境对话 CLI 与模板 | `kb_e2e.js` 登录/对话/回读与 `plan/execution/result` 模板 | [kb-test-execution](../kb-test-execution/SKILL.md) |
 | 观测脚本 | `langfuse_fetch.py`、`local_config.py`（v2 observations 直连拉取） | [kb-bug-analyse](../kb-bug-analyse/SKILL.md) |
-| 已确认经验与错误码 | `K-001`～`K-009` 口径校准、BizCode 全量表与环境说明 | [knowledge.md](../../../docs/knowledge.md) / [biz-codes.md](../../../docs/biz-codes.md) / [project.md](../../../docs/project.md) |
+| 已确认经验与错误码 | `K-001`～`K-012` 口径校准、BizCode 全量表与环境说明 | [knowledge.md](../../../docs/knowledge.md) / [biz-codes.md](../../../docs/biz-codes.md) / [project.md](../../../docs/project.md) |
 
 ## 多环境配置与授权映射
 
@@ -70,9 +71,21 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 
 脚本会自动创建 `.runtime/tasks/...` 或 `.runtime/requests/...` 目录、`logs/ screenshots/ artifacts/`、预填 `plan.md / execution.md / result.md` 中的时间、当前 `gitCommit` 与 `worktreeDirty`，并在 `artifacts/report-data.json` 生成初始骨架。随后补全 `plan.md` 中的范围、依据与清理边界。
 
-### 步骤 3：按用例规范执行与多口径取证
+### 步骤 3：使用统一执行器（`run_suite.py`）或按用例规范多口径取证
 
-严格按照 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中的**固定输入提示词**与 [用例执行速查与避坑指南](references/case-execution-guide.md) 逐项执行：
+推荐优先通过参数化执行器 [run_suite.py](scripts/run_suite.py) 调度单用例、局部组合或全量 10 项回归（内置三道门禁渲染与 `try ... finally` 自清理）：
+
+```bash
+# 预览执行阶段与并行隔离计划（无网络调用、不写入 .runtime/）
+python3 .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --all --parallel --dry-run
+
+# 复用 Nacos 配置快照并发执行全量回归（CASE-08 自动后置独立串行，prod 必须加 --confirm-prod）
+python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
+  --env preprod --all --parallel --task-id TASK-005 \
+  --nacos-yaml .runtime/scratch/service-agent-preprod.yaml
+```
+
+若手工/定制执行单项用例，仍须严格遵守 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中的**固定输入提示词**与 [用例执行速查与避坑指南](references/case-execution-guide.md)：
 
 - **禁止修改固定契约**：各用例的 Exact Prompt、边界规格（如特定样本格式或最小生图规格）及参数格式以 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 为准，不得随意改写。
 - **静默工具必须查 Langfuse**：`load_skill_through_path` 等静默工具不透出 SSE（参见 `K-003` / `K-008`），须通过 `langfuse_fetch.py` 复用逻辑（`ProxyHandler({})` 直连、`fields=core,basic,usage,model,time`）在根 Span 带 `endTime` 收口后统计全部 `GENERATION` 与 `TOOL`。

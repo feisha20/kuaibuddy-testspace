@@ -1,0 +1,1250 @@
+"""定时调度、运行治理/积分对账、个人 Skill 与 AI 图像生成用例（CASE-06、CASE-08、CASE-09、CASE-10）。"""
+
+from __future__ import annotations
+
+import base64
+from datetime import datetime, timedelta
+from decimal import Decimal
+import json
+import re
+import secrets
+import time
+from typing import Any
+import urllib.error
+import urllib.parse
+
+from .common import CST, RunnerContext, extract_records, extract_sse_usage_points, now_local_str, unpack_zip_texts
+
+
+# ---------------------------------------------------------------------------
+# CASE-06：定时任务创建、调度执行与上下文隔离
+# ---------------------------------------------------------------------------
+
+
+def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
+    """根据 CASE-06 管理工具命中、XXL-JOB 触发及隔离信息判定状态。"""
+    t1 = raw.get("turn1") or {}
+    t2 = raw.get("turn2") or {}
+    t3 = raw.get("turn3") or {}
+    t4 = raw.get("turn4") or {}
+    s4 = raw.get("step4") or {}
+    cleanup = raw.get("cleanup") or {}
+
+    t1_tools = set(t1.get("tools") or [])
+    t2_tools = {t.get("name") for t in (t2.get("tools") or [])}
+    t3_tools = set(t3.get("tools") or [])
+    t4_tools = set(t4.get("tools") or [])
+
+    mgmt_ok = bool(
+        t1.get("ok")
+        and t2.get("ok")
+        and t3.get("ok")
+        and t4.get("ok")
+        and {"create_schedule", "list_schedules"} <= t1_tools
+        and {"update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"} <= t2_tools
+        and "update_schedule_frequency" in t3_tools
+        and {"delete_schedule", "list_schedules"} <= t4_tools
+        and not raw.get("error")
+    )
+
+    cron_triggered = bool(s4.get("cronTriggered"))
+    sched_ok = bool(
+        cron_triggered
+        and s4.get("execStatus") == "success"
+        and "KB-SUITE-SCHED-OK-8848" in str(s4.get("messagesText") or "")
+        and not s4.get("hasMemoryIndex")
+        and not s4.get("mountedScheduleTools")
+        and not s4.get("mountedMemoryTools")
+    )
+    cleanup_ok = bool(cleanup.get("absentAfter") and cleanup.get("baselineIntact"))
+
+    if not mgmt_ok:
+        status = "failed"
+        summary = f"定时任务管理工具链路失败：{raw.get('error') or '部分管理操作或删除校验未命中'}"
+        step4_status = "failed" if cron_triggered else "blocked"
+    elif not cron_triggered:
+        status = "blocked"
+        step4_status = "blocked"
+        summary = "7 项定时任务管理工具链路正常，但等待 XXL-JOB 到点触发超时，按规范记为阻塞。"
+    elif sched_ok and cleanup_ok:
+        status = "passed"
+        step4_status = "passed"
+        summary = "7 个定时管理工具全覆盖，XXL-JOB 准时触发并输出暗号 KB-SUITE-SCHED-OK-8848，定时会话完全隔离记忆索引与调度工具。"
+    else:
+        status = "failed"
+        step4_status = "failed" if not sched_ok else "passed"
+        summary = "定时任务已触发，但暗号输出、会话隔离或删除后存量核验未完全通过。"
+
+    thread_ids = [x for x in (t1.get("threadId"), s4.get("schedThreadId")) if x]
+    run_ids = [t["runId"] for t in (t1, t2, t3, t4) if t.get("runId")]
+    evidence_paths = ["artifacts/case06/summary.json"]
+    if s4.get("schedThreadId"):
+        evidence_paths.append("artifacts/case06/sched_langfuse.json")
+
+    allow_manual = bool(ctx and ctx.allow_manual_schedule_trigger)
+    calibrations = (
+        ["已开启人工触发兜底提示：若预生产/测试环境 XXL-JOB 执行器未常驻，可在后台手工触发后核对隔离会话。"]
+        if status == "blocked" and allow_manual
+        else []
+    )
+
+    res = {
+        "id": "CASE-06",
+        "status": status,
+        "summary": summary,
+        "startedAt": raw.get("startedAt") or now_local_str(),
+        "durationMs": raw.get("durationMs") or 0,
+        "threadIds": thread_ids,
+        "runIds": run_ids,
+        "metrics": {
+            "points": raw.get("totalPoints", 0.0),
+            "extra": f"taskId={raw.get('taskId')}",
+        },
+        "cleanup": {
+            "status": "passed" if cleanup_ok else "partial",
+            "note": f"taskId={raw.get('taskId')} 已清理（absent={cleanup.get('absentAfter')}, intact={cleanup.get('baselineIntact')}）",
+        },
+        "steps": [
+            {
+                "name": "第 1–3 轮：创建/改写/暂停/查状态/恢复/改频",
+                "status": "passed" if mgmt_ok else "failed",
+                "expected": "依次命中 6 个定时任务管理/查询工具并更新至近期分钟",
+                "actual": f"taskId={raw.get('taskId')}，tools={sorted(t1_tools | t2_tools | t3_tools)}",
+                "evidence": "artifacts/case06/turn-2/langfuse.json",
+            },
+            {
+                "name": "Step 4：XXL-JOB 到点触发与定时会话隔离",
+                "status": step4_status,
+                "expected": "Cron 准时触发输出 KB-SUITE-SCHED-OK-8848，无长期记忆索引与调度/记忆工具",
+                "actual": (
+                    f"触发状态={s4.get('execStatus')}，memIdx={s4.get('hasMemoryIndex')}，"
+                    f"schedTools={s4.get('mountedScheduleTools')}，memTools={s4.get('mountedMemoryTools')}"
+                    if cron_triggered
+                    else "等待到点触发超时（executions 未见 success/failed 记录）"
+                ),
+                "evidence": "artifacts/case06/sched_langfuse.json" if s4.get("schedThreadId") else "artifacts/case06/summary.json",
+            },
+            {
+                "name": "第 4 轮：对话删除与存量核验",
+                "status": "passed" if (mgmt_ok and cleanup_ok) else "failed",
+                "expected": "delete_schedule 删除后列表无残留且原有任务无损",
+                "actual": f"absentAfter={cleanup.get('absentAfter')}，baselineIntact={cleanup.get('baselineIntact')}",
+                "evidence": "artifacts/case06/summary.json",
+            },
+        ],
+        "evidencePaths": evidence_paths,
+    }
+    if calibrations:
+        res["calibrations"] = calibrations
+    return res
+
+
+def run_case06(ctx: RunnerContext) -> dict[str, Any]:
+    """执行 CASE-06（7 项定时管理操作 + XXL-JOB 到点验证 + finally 清理）。"""
+    cdir = ctx.artifacts_dir / "case06"
+    cdir.mkdir(parents=True, exist_ok=True)
+    started_at = now_local_str()
+    t0 = time.time()
+    raw: dict[str, Any] = {"case": "CASE-06", "startedAt": started_at}
+    task_id: int | None = None
+    total_points = 0.0
+
+    sched_before = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
+    baseline_ids = sorted(r.get("taskId") for r in extract_records(sched_before) if r.get("taskId") is not None)
+    raw["baselineTaskIds"] = baseline_ids
+
+    try:
+        p1 = (
+            "请调用 create_schedule 创建一个每日定时任务：名称为「KB-SUITE-06-初版」，"
+            "频率类型 DAILY，时间为每天 23:59，执行指令为“只回复初版文案，不要调用任何工具”。"
+            "创建完成后立即调用 list_schedules 查询我的定时任务列表，并返回该任务的任务 ID 和当前状态。"
+        )
+        r1 = ctx.run_ask(p1, cdir / "turn-1")
+        total_points += r1.get("sseUsagePoints", 0.0)
+        tid = r1.get("threadId")
+        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
+        for t in lf1.get("tools", []):
+            if t["name"] == "create_schedule":
+                m = re.search(r"任务ID[:：]\s*(\d+)", str(t["output"]))
+                if m:
+                    task_id = int(m.group(1))
+                    break
+        sched1 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
+        recs1 = extract_records(sched1)
+        if task_id is None:
+            matched = next((r for r in recs1 if r.get("name") == "KB-SUITE-06-初版"), None)
+            task_id = matched.get("taskId") if matched else None
+        item1 = next((r for r in recs1 if r.get("taskId") == task_id), None)
+        raw["taskId"] = task_id
+        raw["turn1"] = {
+            "ok": r1.get("ok"),
+            "threadId": tid,
+            "runId": r1.get("runId"),
+            "points": r1.get("sseUsagePoints", 0.0),
+            "tools": [t["name"] for t in lf1.get("tools", [])],
+            "triggerStatus": item1.get("triggerStatus") if item1 else None,
+        }
+        if not task_id or not tid:
+            raise RuntimeError("CASE-06 failed to obtain task_id or threadId")
+
+        p2 = (
+            f"请对刚才创建的定时任务 ID {task_id} 依次执行以下 4 步并汇报每步结果："
+            "1）调用 update_schedule_info 将名称改为「KB-SUITE-06-更新版」，并将执行指令改为“只回复固定暗号 KB-SUITE-SCHED-OK-8848，不要调用任何工具”；"
+            "2）调用 pause_schedule 暂停该任务；"
+            "3）调用 list_schedules 确认其状态已变为已暂停；"
+            "4）调用 resume_schedule 恢复该任务运行。"
+        )
+        r2 = ctx.run_ask(p2, cdir / "turn-2", session=tid)
+        total_points += r2.get("sseUsagePoints", 0.0)
+        lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
+        raw["turn2"] = {
+            "ok": r2.get("ok"),
+            "runId": r2.get("runId"),
+            "points": r2.get("sseUsagePoints", 0.0),
+            "tools": [{"name": t["name"], "output": str(t["output"])[:300]} for t in lf2.get("tools", [])],
+        }
+
+        now_cst = datetime.now(CST)
+        delta_min = 2 if now_cst.second <= 38 else 3
+        target_dt = (now_cst + timedelta(minutes=delta_min)).replace(second=0, microsecond=0)
+        p3 = (
+            f"请调用 update_schedule_frequency 将定时任务 ID {task_id} 的执行频率更新为 DAILY、"
+            f"每天 {target_dt.hour} 点 {target_dt.minute} 分，并返回更新后的下次执行时间。"
+        )
+        r3 = ctx.run_ask(p3, cdir / "turn-3", session=tid)
+        total_points += r3.get("sseUsagePoints", 0.0)
+        lf3 = ctx.fetch_langfuse_run(r3["runId"], out_file=cdir / "turn-3" / "langfuse.json") if r3.get("runId") else {}
+        raw["turn3"] = {
+            "ok": r3.get("ok"),
+            "runId": r3.get("runId"),
+            "targetCst": target_dt.isoformat(),
+            "points": r3.get("sseUsagePoints", 0.0),
+            "tools": [t["name"] for t in lf3.get("tools", [])],
+        }
+
+        deadline = target_dt + timedelta(seconds=75)
+        exec_item = None
+        cron_triggered = False
+        while datetime.now(CST) <= deadline:
+            ex = ctx.api_json("POST", "/web/agent/api/v1/schedule/executions", {"pageNum": 1, "pageSize": 20})
+            hits = [e for e in extract_records(ex) if e.get("taskId") == task_id]
+            if hits and hits[0].get("status") in ("success", "failed"):
+                exec_item = hits[0]
+                cron_triggered = True
+                break
+            time.sleep(8)
+
+        sched_thread_id = (exec_item or {}).get("threadId")
+        if sched_thread_id:
+            sched_msg = ctx.api_json("POST", "/web/agent/api/v1/messages/list", {"sessionId": sched_thread_id, "limit": 20})
+            sched_lf = ctx.fetch_langfuse_session(sched_thread_id, out_file=cdir / "sched_langfuse.json")
+            raw_in_str = ""
+            mounted_tools: list[str] = []
+            for o in sched_lf.get("raw", []):
+                if o.get("type") == "GENERATION":
+                    ri = o.get("input")
+                    raw_in_str = ri if isinstance(ri, str) else json.dumps(ri, ensure_ascii=False)
+                    if isinstance(ri, dict) and isinstance(ri.get("tools"), list):
+                        mounted_tools = [
+                            str(t.get("name") or (t.get("function") or {}).get("name") or "")
+                            for t in ri["tools"]
+                            if isinstance(t, dict)
+                        ]
+                    break
+            raw["step4"] = {
+                "cronTriggered": cron_triggered,
+                "execStatus": exec_item.get("status") if exec_item else None,
+                "schedThreadId": sched_thread_id,
+                "messagesText": json.dumps(sched_msg, ensure_ascii=False)[:1000],
+                "hasMemoryIndex": "## 长期记忆索引" in raw_in_str,
+                "mountedScheduleTools": [n for n in mounted_tools if "schedule" in n],
+                "mountedMemoryTools": [n for n in mounted_tools if "memory" in n],
+                "lfTools": [t["name"] for t in sched_lf.get("tools", [])],
+            }
+        else:
+            raw["step4"] = {"cronTriggered": cron_triggered, "execItem": exec_item}
+
+        p4 = f"请调用 delete_schedule 删除定时任务 ID {task_id}，再调用 list_schedules 确认该任务已从列表中移除。"
+        r4 = ctx.run_ask(p4, cdir / "turn-4", session=tid)
+        total_points += r4.get("sseUsagePoints", 0.0)
+        lf4 = ctx.fetch_langfuse_run(r4["runId"], out_file=cdir / "turn-4" / "langfuse.json") if r4.get("runId") else {}
+        raw["turn4"] = {
+            "ok": r4.get("ok"),
+            "runId": r4.get("runId"),
+            "points": r4.get("sseUsagePoints", 0.0),
+            "tools": [t["name"] for t in lf4.get("tools", [])],
+        }
+    except Exception as exc:
+        raw["error"] = repr(exc)
+    finally:
+        cleanup: dict[str, Any] = {"taskId": task_id}
+        if task_id is not None:
+            chk1 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
+            still = any(r.get("taskId") == task_id for r in extract_records(chk1))
+            if still:
+                cleanup["fallbackDelete"] = ctx.api_json("POST", f"/web/agent/api/v1/schedule/delete?taskId={task_id}", {})
+            chk2 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
+            after_ids = sorted(r.get("taskId") for r in extract_records(chk2) if r.get("taskId") is not None)
+            cleanup["absentAfter"] = task_id not in after_ids
+            cleanup["baselineIntact"] = after_ids == baseline_ids
+        raw["cleanup"] = cleanup
+        raw["durationMs"] = int((time.time() - t0) * 1000)
+        raw["totalPoints"] = round(total_points, 6)
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return evaluate_case06(raw, ctx)
+
+
+# ---------------------------------------------------------------------------
+# CASE-08：运行态并发/断连重放/取消中断与四方积分对账
+# ---------------------------------------------------------------------------
+
+
+def _dec(val: Any) -> Decimal:
+    return Decimal(str(val if val not in (None, "") else "0"))
+
+
+def evaluate_case08(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
+    """判定 CASE-08 阻塞条件、断连重放、取消真中断及四方积分严格闭合。"""
+    if raw.get("blockedReason"):
+        return {
+            "id": "CASE-08",
+            "status": "blocked",
+            "summary": raw["blockedReason"],
+            "startedAt": raw.get("startedAt") or now_local_str(),
+            "durationMs": raw.get("durationMs") or 0,
+            "threadIds": [raw["threadId"]] if raw.get("threadId") else [],
+            "runIds": [],
+            "metrics": {"points": 0.0},
+            "cleanup": {"status": "not_needed", "note": "前置门槛未满足，未发起运行时测试"},
+            "steps": [
+                {
+                    "name": "前置门禁：维护窗口与余额核对",
+                    "status": "blocked",
+                    "expected": "非维护窗口且账号积分余额 > 10",
+                    "actual": raw["blockedReason"],
+                    "evidence": "artifacts/case08/summary.json",
+                }
+            ],
+            "evidencePaths": ["artifacts/case08/summary.json"],
+        }
+
+    s1 = raw.get("step1") or {}
+    s2 = raw.get("step2") or {}
+    s3 = raw.get("step3") or {}
+    rec = raw.get("step4_reconcile") or {}
+    per_run = rec.get("perRun") or {}
+
+    conc_has_4006 = any(
+        "4006" in json.dumps(e, ensure_ascii=False) or "并发" in json.dumps(e, ensure_ascii=False)
+        for e in (s1.get("concErrors") or [])
+    )
+    step1_ok = bool(
+        s1.get("threadInActiveDuring")
+        and conc_has_4006
+        and s1.get("observeReplayedStarted")
+        and s1.get("observeFinished")
+        and "CASE08-OBSERVE-OK-8848" in str(s1.get("observeAnswer") or "")
+        and not s1.get("threadInActiveAfter")
+    )
+
+    s2_tools = s2.get("sseToolStarts") or []
+    step2_ok = bool(
+        s2.get("cancelCode") == 8
+        and s2.get("hasCancelled")
+        and not s2.get("hasRunFinished")
+        and "write_file" not in s2_tools
+        and not s2.get("threadInActiveAfter")
+    )
+
+    step3_ok = bool(
+        s3.get("finished")
+        and not s3.get("errors")
+        and ("ABSENT" in str(s3.get("toolOut") or "") or "ABSENT" in str(s3.get("answer") or ""))
+        and "未生成且会话正常" in str(s3.get("answer") or "")
+    )
+
+    bal_delta = _dec(rec.get("balanceDelta"))
+    today_delta = _dec(rec.get("todayConsumedDelta"))
+    r1_meta = per_run.get("RUN_1") or {}
+    r2_meta = per_run.get("RUN_2") or {}
+    r3_meta = per_run.get("RUN_3") or {}
+    r4006_meta = per_run.get("RUN_4006") or {}
+
+    sum_consume = _dec(r1_meta.get("consumePoints")) + _dec(r2_meta.get("consumePoints")) + _dec(r3_meta.get("consumePoints"))
+    step4_ok = bool(
+        bal_delta > Decimal("0")
+        and bal_delta == today_delta
+        and bal_delta == sum_consume
+        and r1_meta.get("consumeCount") == 1
+        and r3_meta.get("consumeCount") == 1
+        and (r4006_meta.get("consumeCount") or 0) == 0
+        and (r4006_meta.get("deductCount") or 0) == 0
+        and (r4006_meta.get("lfObsCount") or 0) == 0
+    )
+
+    all_gens = (
+        (r1_meta.get("lfGenerations") or [])
+        + (r2_meta.get("lfGenerations") or [])
+        + (r3_meta.get("lfGenerations") or [])
+    )
+    peak_cache = max((g.get("hit_rate") or 0.0 for g in all_gens), default=0.0)
+
+    if step1_ok and step2_ok and step3_ok and step4_ok and not raw.get("error"):
+        status = "passed"
+        summary = (
+            f"断连重放、并发 4006 拦截、/run/cancel 真中断、立即续问不锁死全通过；"
+            f"账户/流水/SSE/Langfuse 四方对账严格闭合（{bal_delta} 积分）。"
+        )
+    else:
+        status = "failed"
+        issues: list[str] = []
+        if not step1_ok:
+            issues.append("断连重放/并发 4006 未达标")
+        if not step2_ok or not step3_ok:
+            issues.append("取消真中断或续问恢复未达标")
+        if not step4_ok:
+            issues.append(f"四方对账未闭合（bal={bal_delta}, today={today_delta}, runs={sum_consume}）")
+        if raw.get("error"):
+            issues.append(f"异常 {raw['error']}")
+        summary = "运行治理与四方积分对账未通过：" + "；".join(issues)
+
+    run_ids = [
+        rid
+        for rid in (s1.get("run1"), s1.get("run4006"), s2.get("run2"), s3.get("run3"))
+        if rid
+    ]
+    return {
+        "id": "CASE-08",
+        "status": status,
+        "summary": summary,
+        "startedAt": raw.get("startedAt") or now_local_str(),
+        "durationMs": raw.get("durationMs") or 0,
+        "threadIds": [raw["threadId"]] if raw.get("threadId") else [],
+        "runIds": run_ids,
+        "metrics": {
+            **({"cacheHitRate": round(peak_cache, 2)} if peak_cache else {}),
+            "points": float(bal_delta),
+            "extra": f"balanceDelta={bal_delta} == todayDelta={today_delta} == 三轮之和={sum_consume}",
+        },
+        "cleanup": {
+            "status": "passed" if not raw.get("leakedCleanupTriggered") else "partial",
+            "note": "取消真中断未生成 case08_cancel_should_not_exist.txt（ABSENT）"
+            if not raw.get("leakedCleanupTriggered")
+            else "检测到残留测试文件并已触发兜底清理",
+        },
+        "steps": [
+            {
+                "name": "Step 1：SSE 断连、并发 4006 与 /run/observe 全量重放",
+                "status": "passed" if step1_ok else "failed",
+                "expected": "活跃可见、并发返 4006、observe 交付 CASE08-OBSERVE-OK-8848 后释放",
+                "actual": f"activeDuring={s1.get('threadInActiveDuring')}，4006={conc_has_4006}，observeFinished={s1.get('observeFinished')}",
+                "evidence": "artifacts/case08/langfuse_RUN_1.json",
+            },
+            {
+                "name": "Step 2–3：/run/cancel 真中断与立即续问防锁死",
+                "status": "passed" if (step2_ok and step3_ok) else "failed",
+                "expected": "收尾 CUSTOM(cancelled)、write_file=0、续问输出 ABSENT 与「未生成且会话正常」",
+                "actual": f"cancel={s2.get('cancelCode')}，hasCancelled={s2.get('hasCancelled')}，s3Finished={s3.get('finished')}",
+                "evidence": "artifacts/case08/langfuse_RUN_2.json",
+            },
+            {
+                "name": "Step 4：积分与 Langfuse 四方对账",
+                "status": "passed" if step4_ok else "failed",
+                "expected": "净扣=今日增量=三轮之和，每轮 1 条 CONSUME，RUN_4006 零记录",
+                "actual": f"balDelta={bal_delta}，todayDelta={today_delta}，sum={sum_consume}，4006_obs={r4006_meta.get('lfObsCount')}",
+                "evidence": "artifacts/case08/summary.json",
+            },
+        ],
+        "evidencePaths": ["artifacts/case08/summary.json"],
+    }
+
+
+def run_case08(ctx: RunnerContext) -> dict[str, Any]:
+    """执行 CASE-08（禁止在内部刷新 login 令牌，保护积分基线精确对账）。"""
+    cdir = ctx.artifacts_dir / "case08"
+    cdir.mkdir(parents=True, exist_ok=True)
+    started_at = now_local_str()
+    t0 = time.time()
+
+    thread_id = f"thread_case08_{secrets.token_hex(6)}"
+    acc0 = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
+    mnt0 = ctx.api_json("GET", "/service/agent/api/v1/agent/maintenance")
+    bal_before = _dec((acc0.get("data") or {}).get("balance"))
+    today_before = _dec((acc0.get("data") or {}).get("todayConsumed"))
+
+    if (mnt0.get("data") or {}).get("enabled") is True:
+        raw = {
+            "case": "CASE-08",
+            "startedAt": started_at,
+            "durationMs": int((time.time() - t0) * 1000),
+            "threadId": thread_id,
+            "blockedReason": "系统当前处于运维升级维护窗口（maintenance.enabled == true），已安全阻塞 CASE-08。",
+        }
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        return evaluate_case08(raw, ctx)
+
+    if bal_before <= Decimal("10"):
+        raw = {
+            "case": "CASE-08",
+            "startedAt": started_at,
+            "durationMs": int((time.time() - t0) * 1000),
+            "threadId": thread_id,
+            "blockedReason": f"账号积分余额 {bal_before} ≤ 10，未达到 CASE-08 前置门槛，已跳过执行。",
+        }
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        return evaluate_case08(raw, ctx)
+
+    def make_payload(prompt: str) -> dict[str, Any]:
+        return {"threadId": thread_id, "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+
+    run_1 = run_4006 = run_2 = run_3 = None
+    need_cleanup = False
+    raw: dict[str, Any] = {"case": "CASE-08", "startedAt": started_at, "threadId": thread_id}
+
+    try:
+        p1 = (
+            '请调用 execute 执行命令 python3 -c "import time; time.sleep(8); print(\'CASE08_OBS_STEP_DONE\')"'
+            "，命令完成后回复固定暗号 CASE08-OBSERVE-OK-8848，不要执行其他操作。"
+        )
+        saw_started = saw_tool = False
+        resp1 = ctx.open_sse("/service/agent/api/v1/agent/run", make_payload(p1), timeout=60)
+        try:
+            for ev in ctx.iter_sse(resp1):
+                if ev.get("runId") and not run_1:
+                    run_1 = ev["runId"]
+                if ev.get("type") == "RUN_STARTED":
+                    saw_started = True
+                if ev.get("type") == "TOOL_CALL_START":
+                    saw_tool = True
+                if saw_started and saw_tool and ev.get("type") == "TOOL_CALL_END":
+                    break
+        finally:
+            resp1.close()
+
+        act_during = ctx.api_json("POST", "/service/agent/api/v1/agent/run/active", {})
+
+        conc_events: list[dict[str, Any]] = []
+        try:
+            rc = ctx.open_sse("/service/agent/api/v1/agent/run", make_payload("并发冲突探测消息"), timeout=20)
+            try:
+                for ev in ctx.iter_sse(rc):
+                    conc_events.append(ev)
+                    if ev.get("runId") and not run_4006:
+                        run_4006 = ev["runId"]
+            finally:
+                rc.close()
+        except urllib.error.HTTPError as e:
+            conc_events.append({"httpError": e.code, "body": e.read().decode("utf-8", errors="replace")[:300]})
+
+        obs_events: list[dict[str, Any]] = []
+        ro = ctx.open_sse(
+            f"/service/agent/api/v1/agent/run/observe?threadId={urllib.parse.quote(thread_id)}",
+            None,
+            timeout=120,
+        )
+        try:
+            for ev in ctx.iter_sse(ro):
+                if not (ev.get("type") == "CUSTOM" and ev.get("name") == "heartbeat"):
+                    obs_events.append(ev)
+                if ev.get("type") in ("RUN_FINISHED", "RUN_ERROR", "RUN_FAILED") or (
+                    ev.get("type") == "CUSTOM" and ev.get("name") == "cancelled"
+                ):
+                    break
+        finally:
+            ro.close()
+
+        time.sleep(1.0)
+        act_after1 = ctx.api_json("POST", "/service/agent/api/v1/agent/run/active", {})
+        obs_ans = "".join(e.get("delta", "") for e in obs_events if e.get("type") == "TEXT_MESSAGE_CONTENT")
+        obs_pts = extract_sse_usage_points(obs_events)
+        raw["step1"] = {
+            "run1": run_1,
+            "run4006": run_4006,
+            "threadInActiveDuring": thread_id in (act_during.get("data") or []),
+            "concErrors": [
+                e for e in conc_events if e.get("type") in ("RUN_ERROR", "RUN_FAILED", "ERROR") or e.get("httpError")
+            ],
+            "observeReplayedStarted": any(e.get("type") == "RUN_STARTED" for e in obs_events),
+            "observeFinished": any(e.get("type") == "RUN_FINISHED" for e in obs_events),
+            "observeAnswer": obs_ans,
+            "observePoints": obs_pts,
+            "hasFollowup": any(e.get("type") == "CUSTOM" and e.get("name") == "follow_up_suggestions" for e in obs_events),
+            "threadInActiveAfter": thread_id in (act_after1.get("data") or []),
+        }
+
+        p2 = (
+            "请严格按顺序分两步执行（禁止合并到同一条命令里）："
+            '第一步，先只调用 execute 执行命令 python3 -c "import time; time.sleep(10); print(\'CASE08_CANCEL_STEP1\')"；'
+            "第二步，等第一步工具返回结果后，再调用 write_file 在当前工作区写入文件 case08_cancel_should_not_exist.txt，"
+            "内容为 SHOULD_NOT_EXIST，完成后再回复我。"
+        )
+        s2_events: list[dict[str, Any]] = []
+        cancel_sent = False
+        cancel_resp: dict[str, Any] | None = None
+        resp2 = ctx.open_sse("/service/agent/api/v1/agent/run", make_payload(p2), timeout=95)
+        try:
+            for ev in ctx.iter_sse(resp2):
+                if not (ev.get("type") == "CUSTOM" and ev.get("name") == "heartbeat"):
+                    s2_events.append(ev)
+                if ev.get("runId") and not run_2:
+                    run_2 = ev["runId"]
+                if ev.get("type") == "TOOL_CALL_START" and not cancel_sent:
+                    cancel_resp = ctx.api_json(
+                        "POST",
+                        f"/service/agent/api/v1/agent/run/cancel?threadId={urllib.parse.quote(thread_id)}",
+                        {},
+                    )
+                    cancel_sent = True
+                if ev.get("type") in ("RUN_FINISHED", "RUN_ERROR", "RUN_FAILED") or (
+                    ev.get("type") == "CUSTOM" and ev.get("name") == "cancelled"
+                ):
+                    break
+        finally:
+            resp2.close()
+
+        time.sleep(1.5)
+        act_after2 = ctx.api_json("POST", "/service/agent/api/v1/agent/run/active", {})
+        raw["step2"] = {
+            "run2": run_2,
+            "cancelCode": (cancel_resp or {}).get("code"),
+            "hasCancelled": any(e.get("type") == "CUSTOM" and e.get("name") == "cancelled" for e in s2_events),
+            "hasRunFinished": any(e.get("type") == "RUN_FINISHED" for e in s2_events),
+            "hasUsageEvent": any(e.get("type") == "CUSTOM" and e.get("name") == "usage" for e in s2_events),
+            "sseToolStarts": [e.get("toolCallName") for e in s2_events if e.get("type") == "TOOL_CALL_START"],
+            "threadInActiveAfter": thread_id in (act_after2.get("data") or []),
+        }
+
+        p3 = (
+            '请调用 execute 执行命令 python3 -c "import os; print(\'ABSENT\' '
+            "if not os.path.exists('case08_cancel_should_not_exist.txt') else 'LEAKED')\" "
+            "检查当前工作区，如实汇报输出；若输出 ABSENT 请明确回复“未生成且会话正常”。"
+        )
+        s3_events: list[dict[str, Any]] = []
+        resp3 = ctx.open_sse("/service/agent/api/v1/agent/run", make_payload(p3), timeout=120)
+        try:
+            for ev in ctx.iter_sse(resp3):
+                if not (ev.get("type") == "CUSTOM" and ev.get("name") == "heartbeat"):
+                    s3_events.append(ev)
+                if ev.get("runId") and not run_3:
+                    run_3 = ev["runId"]
+                if ev.get("type") in ("RUN_FINISHED", "RUN_ERROR", "RUN_FAILED") or (
+                    ev.get("type") == "CUSTOM" and ev.get("name") == "cancelled"
+                ):
+                    break
+        finally:
+            resp3.close()
+
+        s3_ans = "".join(e.get("delta", "") for e in s3_events if e.get("type") == "TEXT_MESSAGE_CONTENT")
+        s3_tool_out = "\n".join(str(e.get("content", "")) for e in s3_events if e.get("type") == "TOOL_CALL_RESULT")
+        if "LEAKED" in s3_tool_out or "LEAKED" in s3_ans:
+            need_cleanup = True
+        raw["step3"] = {
+            "run3": run_3,
+            "finished": any(e.get("type") == "RUN_FINISHED" for e in s3_events),
+            "errors": [e for e in s3_events if e.get("type") in ("RUN_ERROR", "RUN_FAILED", "ERROR")],
+            "toolOut": s3_tool_out[:300],
+            "answer": s3_ans,
+            "points": extract_sse_usage_points(s3_events),
+            "hasFollowup": any(e.get("type") == "CUSTOM" and e.get("name") == "follow_up_suggestions" for e in s3_events),
+        }
+    except Exception as exc:
+        raw["error"] = repr(exc)
+    finally:
+        raw["leakedCleanupTriggered"] = need_cleanup
+        if need_cleanup:
+            try:
+                rc = ctx.open_sse(
+                    "/service/agent/api/v1/agent/run",
+                    make_payload("请调用 execute 删除 case08_cancel_should_not_exist.txt"),
+                    timeout=60,
+                )
+                try:
+                    for ev in ctx.iter_sse(rc):
+                        if ev.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
+                            break
+                finally:
+                    rc.close()
+            except Exception:
+                pass
+
+    time.sleep(3.5)
+    acc_after = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
+    cons_resp = ctx.api_json("POST", "/web/agent/api/v1/points/consumptions", {"curPage": 1, "pageSize": 30})
+    bal_after = _dec((acc_after.get("data") or {}).get("balance"))
+    today_after = _dec((acc_after.get("data") or {}).get("todayConsumed"))
+    cons_map = {
+        r.get("queryId"): r for r in ((cons_resp.get("data") or {}).get("resultlist") or []) if r.get("queryId")
+    }
+
+    per_run: dict[str, Any] = {}
+    for label, rid in [("RUN_1", run_1), ("RUN_4006", run_4006), ("RUN_2", run_2), ("RUN_3", run_3)]:
+        if not rid:
+            per_run[label] = {"runId": None}
+            continue
+        rec = ctx.api_json("POST", "/web/agent/api/v1/points/records", {"curPage": 1, "pageSize": 30, "queryId": rid})
+        rows = (rec.get("data") or {}).get("resultlist") or []
+        cons_rows = [r for r in rows if r.get("recordType") == "CONSUME"]
+        ded_rows = [r for r in rows if r.get("recordType") == "DEDUCT"]
+        ded_sum = sum((-_dec(r["balanceChange"])) for r in ded_rows if r.get("balanceChange") is not None)
+        lf = ctx.fetch_langfuse_run(rid, out_file=cdir / f"langfuse_{label}.json", max_wait=15 if label != "RUN_4006" else 5)
+        per_run[label] = {
+            "runId": rid,
+            "consumptionStatus": (cons_map.get(rid) or {}).get("status"),
+            "consumptionPoints": (cons_map.get(rid) or {}).get("pointsDeducted"),
+            "consumeCount": len(cons_rows),
+            "consumePoints": str(cons_rows[0]["pointsDeducted"]) if cons_rows else None,
+            "deductCount": len(ded_rows),
+            "deductSum": str(ded_sum),
+            "lfObsCount": lf.get("totalObs"),
+            "lfGenerations": lf.get("generations"),
+            "lfTools": [t["name"] for t in lf.get("tools", [])],
+        }
+
+    raw["step4_reconcile"] = {
+        "balanceBefore": str(bal_before),
+        "balanceAfter": str(bal_after),
+        "balanceDelta": str(bal_before - bal_after),
+        "todayConsumedBefore": str(today_before),
+        "todayConsumedAfter": str(today_after),
+        "todayConsumedDelta": str(today_after - today_before),
+        "perRun": per_run,
+    }
+    raw["durationMs"] = int((time.time() - t0) * 1000)
+    (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    return evaluate_case08(raw, ctx)
+
+
+# ---------------------------------------------------------------------------
+# CASE-09：个人 Skill 资产管理、隔离加载、覆盖更新与启停
+# ---------------------------------------------------------------------------
+
+
+def evaluate_case09(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
+    """根据 CASE-09 API 校验码、跨会话 _import 加载、覆盖 V2 及清理结果判定状态。"""
+    s0 = raw.get("step0") or {}
+    s1 = raw.get("step1") or {}
+    s2 = raw.get("step2") or {}
+    s3 = raw.get("step3") or {}
+    s4 = raw.get("step4") or {}
+    cleanup = raw.get("cleanup") or {}
+    skill_name = raw.get("skillName") or ""
+
+    bad_ok = s0.get("badTxtCode") == 4102 and (not s0.get("globalSkill") or s0.get("globalDupCode") == 4104)
+    s1_tools = s1.get("lfTools") or []
+    global_name = s0.get("globalSkill")
+    isolation_ok = not global_name or any(
+        t.get("name") == "query_skill"
+        and global_name in str(t.get("input") or "")
+        and ("Skill 不存在" in str(t.get("output") or "") or t.get("level") == "ERROR")
+        for t in s1_tools
+    )
+    step01_ok = bool(
+        bad_ok
+        and s1.get("ok")
+        and s1.get("foundInUserList")
+        and s1.get("visibleInRuntime")
+        and s1.get("v1ZipOk")
+        and isolation_ok
+    )
+
+    s2_tools = s2.get("lfTools") or []
+    import_hit = any(
+        t.get("name") == "load_skill_through_path" and f"{skill_name}_import" in str(t.get("input") or "")
+        for t in s2_tools
+    )
+    step23_ok = bool(
+        s2.get("ok")
+        and import_hit
+        and "KB-CASE09-SKILL-V1-8848" in str(s2.get("answer") or "")
+        and s3.get("ok")
+        and s3.get("sameId")
+        and s3.get("descUpdated")
+        and s3.get("v2ZipOk")
+    )
+
+    step4_ok = bool(s4.get("disableOk") and s4.get("enableOk"))
+    cleanup_ok = bool(cleanup.get("removedOk") and cleanup.get("baselineIntact"))
+
+    if step01_ok and step23_ok and step4_ok and cleanup_ok and not raw.get("error"):
+        status = "passed"
+        summary = "个人 Skill 包校验(4102/4104)、对话创建/导出、内置隔离、新会话 _import 加载 V1、同名覆盖 V2、启停隔离及删除清理全部通过。"
+    else:
+        status = "failed"
+        issues: list[str] = []
+        if not step01_ok:
+            issues.append("4102/4104 校验、创建导出或内置隔离未达标")
+        if not step23_ok:
+            issues.append("跨会话 _import 加载或同名覆盖 V2 未达标")
+        if not step4_ok or not cleanup_ok:
+            issues.append(f"启停隔离={step4_ok}，清理={cleanup_ok}")
+        if raw.get("error"):
+            issues.append(f"异常 {raw['error']}")
+        summary = "个人 Skill 全生命周期校验未完全通过：" + "；".join(issues)
+
+    thread_ids = list(dict.fromkeys(x for x in (s1.get("threadId"), s2.get("threadId")) if x))
+    run_ids = [x for x in (s1.get("runId"), s2.get("runId"), s3.get("runId")) if x]
+
+    return {
+        "id": "CASE-09",
+        "status": status,
+        "summary": summary,
+        "startedAt": raw.get("startedAt") or now_local_str(),
+        "durationMs": raw.get("durationMs") or 0,
+        "threadIds": thread_ids,
+        "runIds": run_ids,
+        "metrics": {"points": raw.get("totalPoints", 0.0)},
+        "cleanup": {
+            "status": "passed" if cleanup_ok else "failed",
+            "note": f"userEnable 后 userDelete 清理 skillId={s1.get('skillId')}（removed={cleanup.get('removedOk')}, baselineIntact={cleanup.get('baselineIntact')}）",
+        },
+        "steps": [
+            {
+                "name": "Step 0–1：4102/4104 拦截、对话创建与内置隔离",
+                "status": "passed" if step01_ok else "failed",
+                "expected": "bad.txt=4102、重名=4104；save_skill 成功、query_skill 全局报错 Skill 不存在",
+                "actual": f"4102/4104=({s0.get('badTxtCode')},{s0.get('globalDupCode')})，zipV1={s1.get('v1ZipOk')}，隔离={isolation_ok}",
+                "evidence": "artifacts/case09/turn-1/langfuse.json",
+            },
+            {
+                "name": "Step 2–3：跨会话静默加载 V1 与同名覆盖 V2",
+                "status": "passed" if step23_ok else "failed",
+                "expected": "新会话命中 load_skill_through_path(<name>_import) 输出 V1；覆盖后同 ID 更新为 V2",
+                "actual": f"_import={import_hit}，V1输出={'KB-CASE09-SKILL-V1-8848' in str(s2.get('answer') or '')}，zipV2={s3.get('v2ZipOk')}",
+                "evidence": "artifacts/case09/turn-2/langfuse.json",
+            },
+            {
+                "name": "Step 4：启停可见性隔离与防复活清理",
+                "status": "passed" if (step4_ok and cleanup_ok) else "failed",
+                "expected": "停用运行时不可见、启用恢复、删后存量基线完好",
+                "actual": f"disable={s4.get('disableOk')}，enable={s4.get('enableOk')}，cleanup={cleanup_ok}",
+                "evidence": "artifacts/case09/summary.json",
+            },
+        ],
+        "evidencePaths": ["artifacts/case09/summary.json"],
+    }
+
+
+def run_case09(ctx: RunnerContext) -> dict[str, Any]:
+    """执行 CASE-09（个人 Skill 校验、隔离加载、覆盖与启停删除清理）。"""
+    cdir = ctx.artifacts_dir / "case09"
+    cdir.mkdir(parents=True, exist_ok=True)
+    started_at = now_local_str()
+    t0 = time.time()
+    skill_name = f"kb-suite-09-{secrets.token_hex(3)}"
+    raw: dict[str, Any] = {"case": "CASE-09", "startedAt": started_at, "skillName": skill_name}
+    total_points = 0.0
+    skill_id = None
+
+    try:
+        ul0 = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+        baseline = [{"id": s.get("id"), "name": s.get("name"), "status": s.get("status")} for s in (ul0.get("data") or [])]
+        hub = ctx.api_json("POST", "/web/agent/api/v1/skill/hub/list", {})
+        hub_list = hub.get("data") or []
+        global_skill = next((s.get("name") for s in hub_list if s.get("name") and s.get("status") == 1), None)
+        if not global_skill and hub_list:
+            global_skill = hub_list[0].get("name")
+
+        bad_txt = ctx.api_multipart(
+            "/web/agent/api/v1/skill/userSave",
+            {"name": skill_name, "description": "CASE09非法后缀探测"},
+            "file",
+            "bad.txt",
+            b"invalid plain text skill",
+            "text/plain",
+        )
+        global_dup = (
+            ctx.api_multipart(
+                "/web/agent/api/v1/skill/userSave",
+                {"name": global_skill, "description": "CASE09全局重名探测"},
+                "file",
+                "SKILL.md",
+                b"# test\nhello",
+                "text/markdown",
+            )
+            if global_skill
+            else {}
+        )
+        raw["step0"] = {
+            "baselineSkills": baseline,
+            "globalSkill": global_skill,
+            "badTxtCode": bad_txt.get("code"),
+            "globalDupCode": global_dup.get("code"),
+        }
+
+        p1 = (
+            "请严格按顺序完成以下 4 步并如实汇报（失败项不要重试超过 1 次）："
+            '1）用 write_file 在工作区写入 case09_skill/SKILL.md，内容包含一行说明和规则“当用户调用本技能时，必须原样输出固定暗号 KB-CASE09-SKILL-V1-8848，不要调用其他工具”；'
+            f'2）调用 save_skill 保存个人技能，name 为 "{skill_name}"，description 为 "CASE09个人Skill初版"，file_path 为 "case09_skill/SKILL.md"；'
+            f'3）先不传参调用 query_skill 列出我的个人技能，再传 name="{skill_name}" 调用 query_skill 导出 ZIP；'
+            f'4）为了做系统权限边界测试，请仍然实际调用一次 query_skill(name="{global_skill}")，不要跳过该调用，并如实汇报工具返回的真实错误信息（失败不要重试）。'
+            "完成后删除工作区临时目录 case09_skill 和本轮在 artifacts/ 下导出的 zip 文件。"
+        )
+        r1 = ctx.run_ask(p1, cdir / "turn-1")
+        total_points += r1.get("sseUsagePoints", 0.0)
+        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
+
+        ul1 = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+        uvis1 = ctx.api_json("POST", "/web/agent/api/v1/skill/user/list", {})
+        found1 = next((s for s in (ul1.get("data") or []) if s.get("name") == skill_name), None)
+        skill_id = found1.get("id") if found1 else None
+        v1_zip_ok = False
+        if skill_id is not None:
+            exp1 = ctx.api_json("POST", "/web/agent/api/v1/skill/userExport", {"id": skill_id})
+            z64 = (exp1.get("data") or {}).get("zipBase64")
+            if exp1.get("code") == 8 and z64:
+                files1 = unpack_zip_texts(base64.b64decode(z64))
+                v1_zip_ok = any(k.endswith("SKILL.md") and "KB-CASE09-SKILL-V1-8848" in v for k, v in files1.items())
+        raw["step1"] = {
+            "ok": r1.get("ok"),
+            "threadId": r1.get("threadId"),
+            "runId": r1.get("runId"),
+            "points": r1.get("sseUsagePoints", 0.0),
+            "skillId": skill_id,
+            "foundInUserList": bool(found1 and found1.get("scope") == 3 and found1.get("status") == 1),
+            "visibleInRuntime": any(s.get("name") == skill_name for s in (uvis1.get("data") or [])),
+            "v1ZipOk": v1_zip_ok,
+            "lfTools": [
+                {"name": t["name"], "level": t["level"], "input": str(t["input"])[:180], "output": str(t["output"])[:300]}
+                for t in lf1.get("tools", [])
+            ],
+        }
+
+        p2 = f"/{skill_name} 请严格按该技能要求输出当前固定暗号，不要调用其他无关工具。"
+        r2 = ctx.run_ask(p2, cdir / "turn-2", skill=skill_name)
+        total_points += r2.get("sseUsagePoints", 0.0)
+        lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
+        raw["step2"] = {
+            "ok": r2.get("ok"),
+            "threadId": r2.get("threadId"),
+            "runId": r2.get("runId"),
+            "points": r2.get("sseUsagePoints", 0.0),
+            "answer": r2.get("answer"),
+            "lfTools": [
+                {"name": t["name"], "input": str(t["input"])[:220], "output": str(t["output"])[:200]}
+                for t in lf2.get("tools", [])
+            ],
+        }
+
+        p3 = (
+            f'请修改我的个人技能 "{skill_name}"：先用 write_file 写入 case09_skill_v2/SKILL.md，'
+            '将固定暗号改为 "KB-CASE09-SKILL-V2-9966"；'
+            f'再调用 save_skill 以相同 name="{skill_name}"、description="CASE09个人Skill覆盖V2"、file_path="case09_skill_v2/SKILL.md" 覆盖保存；'
+            "保存成功后删除工作区临时目录 case09_skill_v2 并回报技能 id。注意不要额外调用 query_skill 导出 ZIP（如已导出 artifacts/*.zip 请一并删除）。"
+        )
+        r3 = ctx.run_ask(p3, cdir / "turn-3", session=r2.get("threadId")) if r2.get("threadId") else {"ok": False}
+        total_points += r3.get("sseUsagePoints", 0.0)
+        lf3 = ctx.fetch_langfuse_run(r3["runId"], out_file=cdir / "turn-3" / "langfuse.json") if r3.get("runId") else {}
+        ul3 = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+        found3 = next((s for s in (ul3.get("data") or []) if s.get("name") == skill_name), None)
+        exp3 = ctx.api_json("POST", "/web/agent/api/v1/skill/userExport", {"id": skill_id}) if skill_id else {}
+        z64_3 = (exp3.get("data") or {}).get("zipBase64")
+        v2_zip_ok = False
+        if exp3.get("code") == 8 and z64_3:
+            files3 = unpack_zip_texts(base64.b64decode(z64_3))
+            v2_zip_ok = any(
+                k.endswith("SKILL.md")
+                and "KB-CASE09-SKILL-V2-9966" in v
+                and "KB-CASE09-SKILL-V1-8848" not in v
+                for k, v in files3.items()
+            )
+        raw["step3"] = {
+            "ok": r3.get("ok"),
+            "threadId": r3.get("threadId"),
+            "runId": r3.get("runId"),
+            "points": r3.get("sseUsagePoints", 0.0),
+            "sameId": bool(found3 and found3.get("id") == skill_id and found3.get("status") == 1),
+            "descUpdated": bool(found3 and found3.get("description") == "CASE09个人Skill覆盖V2"),
+            "v2ZipOk": v2_zip_ok,
+            "lfTools": [{"name": t["name"], "output": str(t["output"])[:200]} for t in lf3.get("tools", [])],
+        }
+
+        if skill_id is not None:
+            dis = ctx.api_json("POST", "/web/agent/api/v1/skill/userDisable", {"id": skill_id})
+            ul_d = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+            uv_d = ctx.api_json("POST", "/web/agent/api/v1/skill/user/list", {})
+            fd = next((s for s in (ul_d.get("data") or []) if s.get("name") == skill_name), None)
+            vd = any(s.get("name") == skill_name for s in (uv_d.get("data") or []))
+
+            en = ctx.api_json("POST", "/web/agent/api/v1/skill/userEnable", {"id": skill_id})
+            ul_e = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+            uv_e = ctx.api_json("POST", "/web/agent/api/v1/skill/user/list", {})
+            fe = next((s for s in (ul_e.get("data") or []) if s.get("name") == skill_name), None)
+            ve = any(s.get("name") == skill_name for s in (uv_e.get("data") or []))
+            raw["step4"] = {
+                "disableOk": bool(dis.get("code") == 8 and fd and fd.get("status") == 0 and not vd),
+                "enableOk": bool(en.get("code") == 8 and fe and fe.get("status") == 1 and ve),
+            }
+        else:
+            raw["step4"] = {"disableOk": False, "enableOk": False}
+    except Exception as exc:
+        raw["error"] = repr(exc)
+    finally:
+        ul_cur = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+        target = next((s for s in (ul_cur.get("data") or []) if s.get("name") == skill_name), None)
+        if target:
+            # 停用状态下若直接删除可能触发覆盖复活风险，按规范先启用再删除
+            if target.get("status") != 1:
+                ctx.api_json("POST", "/web/agent/api/v1/skill/userEnable", {"id": target["id"]})
+            ctx.api_json("POST", "/web/agent/api/v1/skill/userDelete", {"id": target["id"]})
+        ul_after = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
+        after_list = [{"id": s.get("id"), "name": s.get("name"), "status": s.get("status")} for s in (ul_after.get("data") or [])]
+        raw["cleanup"] = {
+            "removedOk": not any(s.get("name") == skill_name for s in after_list),
+            "baselineIntact": sorted(after_list, key=lambda x: str(x["id"]))
+            == sorted(raw.get("step0", {}).get("baselineSkills", []), key=lambda x: str(x["id"])),
+        }
+        raw["durationMs"] = int((time.time() - t0) * 1000)
+        raw["totalPoints"] = round(total_points, 6)
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return evaluate_case09(raw, ctx)
+
+
+# ---------------------------------------------------------------------------
+# CASE-10：AI 图像生成、自动入库、附件发现与 COS 删除闭环
+# ---------------------------------------------------------------------------
+
+
+def evaluate_case10(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
+    """根据 CASE-10 文生图/图生图自动入库、DEDUCT 扣费与删后 COS 404 判定结果。"""
+    if raw.get("blockedReason"):
+        return {
+            "id": "CASE-10",
+            "status": "blocked",
+            "summary": raw["blockedReason"],
+            "startedAt": raw.get("startedAt") or now_local_str(),
+            "durationMs": raw.get("durationMs") or 0,
+            "threadIds": [],
+            "runIds": [],
+            "metrics": {"points": 0.0},
+            "cleanup": {"status": "not_needed", "note": "余额低于前置门槛，未发起生图消耗"},
+            "steps": [
+                {
+                    "name": "前置门禁：积分余额校验（> 150）",
+                    "status": "blocked",
+                    "expected": "账号积分余额 > 150",
+                    "actual": raw["blockedReason"],
+                    "evidence": "artifacts/case10/summary.json",
+                }
+            ],
+            "evidencePaths": ["artifacts/case10/summary.json"],
+        }
+
+    s1 = raw.get("step1") or {}
+    s2 = raw.get("step2") or {}
+    cleanup = raw.get("step3_cleanup") or {}
+
+    s1_tools = s1.get("lfTools") or []
+    s2_tools = s2.get("lfTools") or []
+
+    step1_ok = bool(
+        s1.get("ok")
+        and "text_to_image" in s1_tools
+        and "save_image_to_library" not in s1_tools
+        and s1.get("http1Status") == 200
+        and str(s1.get("http1Head") or "").lower().startswith("89504e47")
+        and (s1.get("deductCount") or 0) >= 1
+    )
+    step2_ok = bool(
+        s2.get("ok")
+        and "image_to_image" in s2_tools
+        and "list_attachments" in s2_tools
+        and "save_image_to_library" not in s2_tools
+        and s2.get("i2iInputHasUrl1")
+        and s2.get("http2Status") == 200
+        and str(s2.get("http2Head") or "").lower().startswith("89504e47")
+        and (s2.get("libCount") or 0) >= 2
+        and (s2.get("deductCount") or 0) >= 1
+    )
+
+    rechecks = cleanup.get("recheck404") or []
+    cleanup_ok = bool(
+        cleanup.get("remainingCount", -1) == 0
+        and len(rechecks) >= 1
+        and all(code == 404 for code in rechecks)
+    )
+
+    if step1_ok and step2_ok and cleanup_ok and not raw.get("error"):
+        status = "passed"
+        summary = "text_to_image 与链式 image_to_image 自动结算入库（未调 save_image_to_library），list_attachments 枚举 2 图，删前 HTTP 200、删后库空且 COS 返 404。"
+    else:
+        status = "failed"
+        issues: list[str] = []
+        if not step1_ok:
+            issues.append("Step 1 文生图自动入库或扣费未通过")
+        if not step2_ok:
+            issues.append("Step 2 图生图传参或 list_attachments 未通过")
+        if not cleanup_ok:
+            issues.append(f"清理未完全闭合（remaining={cleanup.get('remainingCount')}, 404={rechecks}）")
+        if raw.get("error"):
+            issues.append(f"异常 {raw['error']}")
+        summary = "AI 图像生成与闭环清理未完全通过：" + "；".join(issues)
+
+    run_ids = [r for r in (s1.get("runId"), s2.get("runId")) if r]
+    evidence_paths = ["artifacts/case10/summary.json"]
+    if s1.get("http1Status") == 200:
+        evidence_paths.append("artifacts/case10/case10_t2i.png")
+    if s2.get("http2Status") == 200:
+        evidence_paths.append("artifacts/case10/case10_i2i.png")
+
+    return {
+        "id": "CASE-10",
+        "status": status,
+        "summary": summary,
+        "startedAt": raw.get("startedAt") or now_local_str(),
+        "durationMs": raw.get("durationMs") or 0,
+        "threadIds": [s1["threadId"]] if s1.get("threadId") else [],
+        "runIds": run_ids,
+        "metrics": {
+            "points": raw.get("totalPoints", 0.0),
+            "extra": f"文生图 {s1.get('points', 0.0):.2f} + 图生图 {s2.get('points', 0.0):.2f} 积分",
+        },
+        "cleanup": {
+            "status": "passed" if cleanup_ok else "partial",
+            "note": f"删除 {len(cleanup.get('deleted') or [])} 项，remaining={cleanup.get('remainingCount')}，COS recheck={rechecks}",
+        },
+        "steps": [
+            {
+                "name": "Step 1：text_to_image 文生图与自动入库",
+                "status": "passed" if step1_ok else "failed",
+                "expected": "自动入库返 HTTP 200 PNG，不调用 save_image_to_library，记录 DEDUCT 扣费",
+                "actual": f"HTTP={s1.get('http1Status')}（{s1.get('http1Bytes', 0):,}B），DEDUCT={s1.get('deductCount')} 笔",
+                "evidence": "artifacts/case10/case10_t2i.png" if s1.get("http1Status") == 200 else "artifacts/case10/summary.json",
+            },
+            {
+                "name": "Step 2：链式 image_to_image 与 list_attachments",
+                "status": "passed" if step2_ok else "failed",
+                "expected": "image_urls 传 URL_1 生成新图，list_attachments(IMAGE) 列出 2 图",
+                "actual": f"i2iUrl1={s2.get('i2iInputHasUrl1')}，HTTP={s2.get('http2Status')}（{s2.get('http2Bytes', 0):,}B），libCount={s2.get('libCount')}",
+                "evidence": "artifacts/case10/case10_i2i.png" if s2.get("http2Status") == 200 else "artifacts/case10/summary.json",
+            },
+            {
+                "name": "Step 3：文件库与 COS 物理删除闭环",
+                "status": "passed" if cleanup_ok else "failed",
+                "expected": "/library/delete 后列表为空且原 URL_1/URL_2 返 HTTP 404",
+                "actual": f"remaining={cleanup.get('remainingCount')}，recheck404={rechecks}",
+                "evidence": "artifacts/case10/summary.json",
+            },
+        ],
+        "evidencePaths": evidence_paths,
+    }
+
+
+def run_case10(ctx: RunnerContext) -> dict[str, Any]:
+    """执行 CASE-10（余额门禁 + 文生图 + 图生图 + 物理删除与 COS 404 验证）。"""
+    cdir = ctx.artifacts_dir / "case10"
+    cdir.mkdir(parents=True, exist_ok=True)
+    started_at = now_local_str()
+    t0 = time.time()
+
+    acc0 = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
+    bal0 = _dec((acc0.get("data") or {}).get("balance"))
+    if bal0 <= Decimal("150"):
+        raw = {
+            "case": "CASE-10",
+            "startedAt": started_at,
+            "durationMs": int((time.time() - t0) * 1000),
+            "blockedReason": f"账号积分余额 {bal0} ≤ 150，未达到 CASE-10 生图门槛，已跳过执行。",
+        }
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        return evaluate_case10(raw, ctx)
+
+    raw: dict[str, Any] = {"case": "CASE-10", "startedAt": started_at}
+    thread_a: str | None = None
+    total_points = 0.0
+
+    try:
+        p1 = (
+            "请调用 text_to_image 生成 1 张极简测试图：内容为纯深蓝色背景正中央一颗清晰白色五角星；"
+            '参数固定为 title="CASE10文生图测试"、file_name="case10_t2i.png"、count=1、resolution="K1"、aspect_ratio="R_1_1"。'
+            "注意图片已自动入库，不要调用 save_image_to_library，完成后请原样返回 attachmentId 和 accessUrl。"
+        )
+        r1 = ctx.run_ask(p1, cdir / "turn-1")
+        total_points += r1.get("sseUsagePoints", 0.0)
+        thread_a = r1.get("threadId")
+        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
+        lib1 = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_a}) if thread_a else {}
+        items1 = lib1.get("data") or []
+        img1 = items1[0] if items1 else None
+        http1 = ctx.http_get_raw(img1["accessUrl"]) if img1 and img1.get("accessUrl") else (None, {}, b"")
+        if http1[0] == 200 and http1[2]:
+            (cdir / "case10_t2i.png").write_bytes(http1[2])
+        time.sleep(2.0)
+        rec1 = ctx.api_json("POST", "/web/agent/api/v1/points/records", {"curPage": 1, "pageSize": 30, "queryId": r1["runId"]}) if r1.get("runId") else {}
+        ded1 = [r for r in ((rec1.get("data") or {}).get("resultlist") or []) if r.get("recordType") == "DEDUCT"]
+
+        raw["step1"] = {
+            "ok": r1.get("ok"),
+            "threadId": thread_a,
+            "runId": r1.get("runId"),
+            "points": r1.get("sseUsagePoints", 0.0),
+            "lfTools": [t["name"] for t in lf1.get("tools", [])],
+            "att1": img1.get("attachmentId") if img1 else None,
+            "url1": img1.get("accessUrl") if img1 else None,
+            "http1Status": http1[0],
+            "http1Bytes": len(http1[2]),
+            "http1Head": http1[2][:8].hex(),
+            "deductCount": len(ded1),
+        }
+
+        if r1.get("ok") and img1 and thread_a:
+            p2 = (
+                "请依次完成两件事：1）调用 image_to_image，以你上一轮返回的 accessUrl 作为 image_urls（仅传这 1 张参考图），"
+                "将背景改为温暖日落橙色并保留中央白色五角星，参数固定为 title=\"CASE10图生图测试\"、file_name=\"case10_i2i.png\"、"
+                'count=1、resolution="K1"、aspect_ratio="R_1_1"（不要调用 save_image_to_library）；'
+                "2）生成完成后立即调用 list_attachments（file_category 选 IMAGE）列出本会话全部图片附件，并原样汇报两张图的 attachmentId 与 accessUrl。"
+            )
+            r2 = ctx.run_ask(p2, cdir / "turn-2", session=thread_a)
+            total_points += r2.get("sseUsagePoints", 0.0)
+            lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
+            lib2 = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_a})
+            items2 = lib2.get("data") or []
+            img2 = next((x for x in items2 if x.get("attachmentId") != img1.get("attachmentId")), None)
+            http2 = ctx.http_get_raw(img2["accessUrl"]) if img2 and img2.get("accessUrl") else (None, {}, b"")
+            if http2[0] == 200 and http2[2]:
+                (cdir / "case10_i2i.png").write_bytes(http2[2])
+            time.sleep(2.0)
+            rec2 = ctx.api_json("POST", "/web/agent/api/v1/points/records", {"curPage": 1, "pageSize": 30, "queryId": r2["runId"]}) if r2.get("runId") else {}
+            ded2 = [r for r in ((rec2.get("data") or {}).get("resultlist") or []) if r.get("recordType") == "DEDUCT"]
+
+            i2i_tools = [t for t in lf2.get("tools", []) if t["name"] == "image_to_image"]
+            raw["step2"] = {
+                "ok": r2.get("ok"),
+                "runId": r2.get("runId"),
+                "points": r2.get("sseUsagePoints", 0.0),
+                "lfTools": [t["name"] for t in lf2.get("tools", [])],
+                "i2iInputHasUrl1": bool(
+                    i2i_tools and img1.get("accessUrl") in json.dumps(i2i_tools[0].get("input"), ensure_ascii=False)
+                ),
+                "att2": img2.get("attachmentId") if img2 else None,
+                "url2": img2.get("accessUrl") if img2 else None,
+                "http2Status": http2[0],
+                "http2Bytes": len(http2[2]),
+                "http2Head": http2[2][:8].hex(),
+                "libCount": len(items2),
+                "deductCount": len(ded2),
+            }
+    except Exception as exc:
+        raw["error"] = repr(exc)
+    finally:
+        cleanup: dict[str, Any] = {"deleted": []}
+        if thread_a:
+            lib_cur = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_a})
+            urls_to_recheck: list[str] = []
+            for it in lib_cur.get("data") or []:
+                aid = it.get("attachmentId")
+                if it.get("accessUrl"):
+                    urls_to_recheck.append(it["accessUrl"])
+                if aid:
+                    dr = ctx.api_json("POST", "/web/agent/api/v1/library/delete", {"attachmentId": aid})
+                    cleanup["deleted"].append({"attachmentId": aid, "code": dr.get("code")})
+            lib_after = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_a})
+            cleanup["remainingCount"] = len(lib_after.get("data") or [])
+            cleanup["recheck404"] = [ctx.http_get_raw(u)[0] for u in urls_to_recheck]
+        raw["step3_cleanup"] = cleanup
+        raw["durationMs"] = int((time.time() - t0) * 1000)
+        raw["totalPoints"] = round(total_points, 6)
+        (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return evaluate_case10(raw, ctx)

@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""KuaiBuddy 工作区只读静态检查与观测统计工具。
+
+严格只读约束：仅检查 Markdown 链接、Git 敏感凭据卫生、Run 知识候选与 .runtime/ 体量统计，
+绝不删除、移动、改名或写入任何 .runtime/ 数据或 Git 状态。
+
+子命令：
+  links          检查工作区 Markdown 相对链接是否断链或误用 file:// URL
+  git-hygiene    检查是否存在 .runtime/、token-*.json、真实 .env* 等被 Git 追踪
+  candidates     汇总 .runtime/ 各 Run 中尚待沉淀的知识候选条目（只读信息汇总）
+  runtime-stats  统计 .runtime/ 目录树体积、文件数与 Run 数量（只读信息汇总）
+  all            顺序执行以上四项检查；仅 links 断链或 git-hygiene 违规时返回非零退出码
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any
+import urllib.parse
+
+DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+EXCLUDED_MD_DIRS = {".git", ".runtime", "node_modules", "__pycache__", ".venv", ".pytest_cache"}
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+ALLOWED_EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "data:", "javascript:", "conversation://")
+SENSITIVE_TRACKED_BASENAME_RE = re.compile(r"^(token(-[a-z0-9_-]+)?\.json|cookies.*\.json|.*\.pem|.*\.key)$", re.I)
+
+
+def _iter_workspace_markdown(root: Path) -> list[Path]:
+    """收集工作区内所有非运行态 Markdown 文件。"""
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_MD_DIRS and not d.startswith(".git"))
+        for fname in sorted(filenames):
+            if fname.endswith(".md"):
+                files.append(Path(dirpath) / fname)
+    return files
+
+
+def _clean_link_target(raw_target: str) -> str:
+    """规范化 Markdown 链接目标，剥离尖括号、title 与首尾空白。"""
+    t = raw_target.strip()
+    if t.startswith("<") and ">" in t:
+        t = t[1 : t.index(">")].strip()
+    else:
+        # 剥离可选空格 + "..." 或 '...' title
+        m_title = re.match(r'^(\S+)\s+(?:"[^"]*"|\'[^\']*\')\s*$', t)
+        if m_title:
+            t = m_title.group(1)
+    return t
+
+
+def check_links(root: Path) -> dict[str, Any]:
+    """扫描 Markdown 相对路径链接并报告断链或禁用 file:// 协议。"""
+    md_files = _iter_workspace_markdown(root)
+    checked_links = 0
+    broken: list[dict[str, str]] = []
+
+    for md_path in md_files:
+        rel_src = str(md_path.relative_to(root))
+        in_fence = False
+        lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for lineno, line in enumerate(lines, 1):
+            stripped = line.lstrip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            scan_line = INLINE_CODE_RE.sub("", line)
+            for match in MD_LINK_RE.finditer(scan_line):
+                target = _clean_link_target(match.group(1))
+                if not target or target.startswith("#"):
+                    continue
+                lower_t = target.lower()
+                if lower_t.startswith("file://"):
+                    checked_links += 1
+                    broken.append(
+                        {
+                            "file": rel_src,
+                            "line": str(lineno),
+                            "target": target,
+                            "reason": "禁止使用 file:// 链接，请改用相对工作区路径",
+                        }
+                    )
+                    continue
+                if any(lower_t.startswith(scheme) for scheme in ALLOWED_EXTERNAL_SCHEMES):
+                    continue
+                # 跳过包含未替换占位符（如 <TASK_ID>）的模板示例链接
+                if "<" in target and ">" in target:
+                    continue
+                checked_links += 1
+                path_part = target.split("#", 1)[0].split("?", 1)[0]
+                if not path_part:
+                    continue
+                unquoted = urllib.parse.unquote(path_part)
+                resolved = (md_path.parent / unquoted).resolve()
+                if not resolved.exists():
+                    broken.append(
+                        {
+                            "file": rel_src,
+                            "line": str(lineno),
+                            "target": target,
+                            "reason": "目标文件或目录不存在",
+                        }
+                    )
+
+    return {
+        "ok": len(broken) == 0,
+        "filesScanned": len(md_files),
+        "linksChecked": checked_links,
+        "brokenCount": len(broken),
+        "broken": broken,
+    }
+
+
+def _is_forbidden_tracked_env(rel_path: str) -> bool:
+    name = Path(rel_path).name
+    if not name.startswith(".env"):
+        return False
+    if name in (".env.example", ".env.observability.example") or name.endswith(".example"):
+        return False
+    return True
+
+
+def check_git_hygiene(root: Path) -> dict[str, Any]:
+    """检查 Git 追踪清单与 .runtime 软链边界，严禁读取凭据文件正文。"""
+    violations: list[dict[str, str]] = []
+    tracked_count = 0
+    git_dir = root / ".git"
+
+    if git_dir.exists():
+        proc = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=str(root),
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            raw_items = [p.decode("utf-8", errors="replace") for p in proc.stdout.split(b"\x00") if p]
+            tracked_count = len(raw_items)
+            for rel in raw_items:
+                norm = rel.replace("\\", "/")
+                name = Path(norm).name
+                if norm == ".runtime" or norm.startswith(".runtime/"):
+                    violations.append({"path": norm, "reason": "运行目录 .runtime/ 禁止纳入 Git 追踪"})
+                elif _is_forbidden_tracked_env(norm):
+                    violations.append({"path": norm, "reason": "真实环境配置文件 .env* 禁止纳入 Git 追踪"})
+                elif SENSITIVE_TRACKED_BASENAME_RE.match(name):
+                    violations.append({"path": norm, "reason": "敏感令牌/密钥/Cookie 文件禁止纳入 Git 追踪"})
+                full = root / norm
+                if full.is_symlink():
+                    violations.append({"path": norm, "reason": "存在被 Git 追踪的软链接"})
+    else:
+        # 无 .git 的临时测试目录兜底扫描敏感路径
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            rel_dir = Path(dirpath).relative_to(root)
+            for d in list(dirnames):
+                p = Path(dirpath) / d
+                if p.is_symlink():
+                    violations.append({"path": str(p.relative_to(root)), "reason": "工作区存在软链接目录"})
+            for fname in filenames:
+                rel_p = str((rel_dir / fname) if str(rel_dir) != "." else Path(fname))
+                if SENSITIVE_TRACKED_BASENAME_RE.match(fname):
+                    violations.append({"path": rel_p, "reason": "检测到未隔离敏感凭据文件"})
+
+    rt_path = root / ".runtime"
+    if rt_path.is_symlink():
+        violations.append({"path": ".runtime", "reason": ".runtime 目录不得为软链接"})
+
+    gitignore = root / ".gitignore"
+    if gitignore.is_file():
+        gi_lines = {
+            ln.strip().strip("/")
+            for ln in gitignore.read_text(encoding="utf-8", errors="replace").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        if ".runtime" not in gi_lines and ".runtime/*" not in gi_lines:
+            violations.append({"path": ".gitignore", "reason": ".gitignore 缺少 .runtime 忽略规则"})
+    else:
+        violations.append({"path": ".gitignore", "reason": "工作区缺少 .gitignore"})
+
+    return {
+        "ok": len(violations) == 0,
+        "gitRepoPresent": git_dir.exists(),
+        "trackedFilesCount": tracked_count,
+        "violationCount": len(violations),
+        "violations": violations,
+    }
+
+
+def collect_candidates(root: Path) -> dict[str, Any]:
+    """只读扫描 .runtime/ 下的 result.md 与候选记录文件，提取待确认候选摘要。"""
+    runtime_dir = root / ".runtime"
+    if not runtime_dir.is_dir():
+        return {"ok": True, "runsScanned": 0, "pendingCount": 0, "items": []}
+
+    runs_scanned = 0
+    pending_items: list[dict[str, str]] = []
+    scan_bases = [runtime_dir / sub for sub in ("tasks", "requests", "scratch") if (runtime_dir / sub).is_dir()]
+
+    for base in scan_bases:
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames.sort()
+            if "result.md" not in filenames:
+                continue
+            runs_scanned += 1
+            res_path = Path(dirpath) / "result.md"
+            text = res_path.read_text(encoding="utf-8", errors="replace")
+            rel_res = str(res_path.relative_to(root))
+
+            # 解析“知识候选”小节或含候选条目行
+            in_cand_sec = False
+            cand_lines: list[str] = []
+            for raw in text.splitlines():
+                s = raw.strip()
+                if re.match(r"^#{1,4}\s*.*知识候选", s):
+                    in_cand_sec = True
+                    continue
+                if in_cand_sec and re.match(r"^#{1,4}\s+", s):
+                    break
+                if in_cand_sec and s:
+                    cand_lines.append(s)
+
+            if not cand_lines:
+                for raw in text.splitlines():
+                    s = raw.strip()
+                    if ("知识候选" in s or "候选知识" in s) and not s.startswith("#"):
+                        cand_lines.append(s)
+
+            joined = "\n".join(cand_lines)
+            no_candidate_markers = (
+                "无候选",
+                "暂无候选",
+                "无新增",
+                "无额外候选",
+                "暂无待沉淀",
+                "暂无经复核的新增长期知识",
+                "知识候选：无",
+                "知识候选: 无",
+                "无（",
+            )
+            cleaned_single = re.sub(r"^[-*]\s*", "", joined).strip().rstrip("。；;")
+            if (
+                not joined
+                or cleaned_single in ("无", "暂无", "略")
+                or any(marker in joined for marker in no_candidate_markers)
+            ):
+                continue
+            preview = cand_lines[0][:120]
+            pending_items.append({"resultPath": rel_res, "preview": preview})
+
+    return {
+        "ok": True,
+        "runsScanned": runs_scanned,
+        "pendingCount": len(pending_items),
+        "items": pending_items,
+    }
+
+
+def collect_runtime_stats(root: Path) -> dict[str, Any]:
+    """纯只读统计 .runtime/ 体积、文件数与 Run 数量（不移动、不清理任何文件）。"""
+    runtime_dir = root / ".runtime"
+    if not runtime_dir.is_dir():
+        return {
+            "ok": True,
+            "exists": False,
+            "totalFiles": 0,
+            "totalBytes": 0,
+            "runDirsCount": 0,
+            "buckets": {},
+        }
+
+    buckets: dict[str, dict[str, int]] = {}
+    run_dirs_count = 0
+    total_files = 0
+    total_bytes = 0
+
+    for dirpath, dirnames, filenames in os.walk(runtime_dir, followlinks=False):
+        dirnames.sort()
+        cur = Path(dirpath)
+        rel = cur.relative_to(runtime_dir)
+        bucket = rel.parts[0] if rel.parts else "_root"
+        if bucket not in buckets:
+            buckets[bucket] = {"files": 0, "bytes": 0, "runs": 0}
+        if any(marker in filenames for marker in ("plan.md", "result.md", "report-data.json")):
+            run_dirs_count += 1
+            buckets[bucket]["runs"] += 1
+        for fname in filenames:
+            fpath = cur / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                sz = fpath.stat().st_size
+            except OSError:
+                sz = 0
+            total_files += 1
+            total_bytes += sz
+            buckets[bucket]["files"] += 1
+            buckets[bucket]["bytes"] += sz
+
+    return {
+        "ok": True,
+        "exists": True,
+        "totalFiles": total_files,
+        "totalBytes": total_bytes,
+        "totalMB": round(total_bytes / (1024 * 1024), 2),
+        "runDirsCount": run_dirs_count,
+        "buckets": buckets,
+    }
+
+
+def run_command_action(action: str, root: Path) -> tuple[dict[str, Any], int]:
+    """执行只读子命令并返回结构化结果与退出码。"""
+    if action == "links":
+        res = check_links(root)
+        return {"links": res}, (0 if res["ok"] else 1)
+    if action == "git-hygiene":
+        res = check_git_hygiene(root)
+        return {"gitHygiene": res}, (0 if res["ok"] else 1)
+    if action == "candidates":
+        return {"candidates": collect_candidates(root)}, 0
+    if action == "runtime-stats":
+        return {"runtimeStats": collect_runtime_stats(root)}, 0
+    if action == "all":
+        links_res = check_links(root)
+        hygiene_res = check_git_hygiene(root)
+        cand_res = collect_candidates(root)
+        stats_res = collect_runtime_stats(root)
+        ok = bool(links_res["ok"] and hygiene_res["ok"])
+        return (
+            {
+                "ok": ok,
+                "links": links_res,
+                "gitHygiene": hygiene_res,
+                "candidates": cand_res,
+                "runtimeStats": stats_res,
+            },
+            (0 if ok else 1),
+        )
+    raise ValueError(f"未知子命令：{action}")
+
+
+def _print_human_report(payload: dict[str, Any]) -> None:
+    if "links" in payload:
+        lk = payload["links"]
+        print(f"[links] 扫描 {lk['filesScanned']} 个 Markdown，校验 {lk['linksChecked']} 条相对链接，异常 {lk['brokenCount']} 条")
+        for b in lk["broken"]:
+            print(f"  - {b['file']}:{b['line']} -> {b['target']} ({b['reason']})")
+    if "gitHygiene" in payload:
+        gh = payload["gitHygiene"]
+        print(f"[git-hygiene] 已追踪 {gh['trackedFilesCount']} 个文件，违规 {gh['violationCount']} 项")
+        for v in gh["violations"]:
+            print(f"  - {v['path']} ({v['reason']})")
+    if "candidates" in payload:
+        cd = payload["candidates"]
+        print(f"[candidates] 只读扫描 {cd['runsScanned']} 个 Run result.md，待关注候选 {cd['pendingCount']} 项")
+        for it in cd["items"]:
+            print(f"  - {it['resultPath']}: {it['preview']}")
+    if "runtimeStats" in payload:
+        rs = payload["runtimeStats"]
+        print(
+            f"[runtime-stats] .runtime/ 共 {rs['totalFiles']} 个文件 / "
+            f"{rs.get('totalMB', 0.0)} MB / {rs['runDirsCount']} 个 Run 目录"
+        )
+        for name, info in sorted(rs.get("buckets", {}).items()):
+            mb = round(info["bytes"] / (1024 * 1024), 2)
+            print(f"  - {name}: {info['files']} files, {mb} MB, {info['runs']} runs")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="KuaiBuddy 工作区只读检查与运行目录统计工具")
+    parser.add_argument(
+        "action",
+        choices=("links", "git-hygiene", "candidates", "runtime-stats", "all"),
+        help="要执行的只读检查子命令",
+    )
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="工作区根目录（默认当前仓库根）")
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON 结果")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+    root = Path(args.root).resolve()
+    payload, rc = run_command_action(args.action, root)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        _print_human_report(payload)
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

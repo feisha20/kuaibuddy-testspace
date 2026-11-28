@@ -8,7 +8,23 @@
 
 ## 已登记脚本
 
-> 本目录暂不单独存放独立报告脚本；原报告校验/渲染器与固定模板已并入共享技能 [kb-suite-runner](../../.agents/skills/kb-suite-runner/SKILL.md)（与同仓库 `kb-test-execution` 保持 `scripts/` + `assets/` 同构）。
+### [workspace_lint.py](workspace_lint.py)
+- **用途**：只读静态检查与运行态目录统计工具（绝不修改或清理 `.runtime/` 与 Git 状态），提供以下子命令：
+  - `links`：检查全仓非运行态 Markdown 相对路径链接与禁用 `file://` URL；
+  - `git-hygiene`：检查 `.runtime/`、`token-*.json`、真实 `.env*`（非 `.example`）或软链接是否误被 Git 追踪；
+  - `candidates`：只读汇总 `.runtime/` 下各 Run `result.md` 尚待沉淀的知识候选；
+  - `runtime-stats`：只读统计 `.runtime/` 文件数、体积与 Run 数量；
+  - `all`：全量执行四项只读检查（`links` 断链或 `git-hygiene` 违规时退出码为 `1`）。
+- **常用命令 & 单元测试**：
+  ```bash
+  PYTHONDONTWRITEBYTECODE=1 python3 tests/scripts/workspace_lint.py all
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/scripts -p "test_*.py" -v
+  ```
+
+> 业务回归执行与报告脚本已集中托管在共享技能中：
+
+### [run_suite.py](../../.agents/skills/kb-suite-runner/scripts/run_suite.py)
+- **用途**：`KB-SUITE-001` 模块化跨环境参数化执行入口（支持 `--env test|preprod|prod`、`--cases` / `--all`、`--parallel` 自动后置串行隔离 `CASE-08`、`--nacos-yaml` 配置提取、`--dry-run` 无网络预览，以及生产 `--confirm-prod` 二次确认）。
 
 ### [render_suite_report.py](../../.agents/skills/kb-suite-runner/scripts/render_suite_report.py)
 - **关联用例**：[KB-SUITE-001.md](../cases/KB-SUITE-001.md)（自动以该 Markdown 为单一事实源解析能力域、标准化能力标签与全部回归用例目录）

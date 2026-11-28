@@ -11,8 +11,8 @@
 | [docs/project.md](docs/project.md) | 项目事实、资料入口、环境与待补充信息 |
 | [docs/knowledge.md](docs/knowledge.md) | 有依据且已确认的测试经验 |
 | [docs/knowledge-workflow.md](docs/knowledge-workflow.md) | 探索知识的检索、候选、确认和复核流程 |
-| [tests/cases/](tests/cases/) | 可复用用例及模板 |
-| [tests/scripts/](tests/scripts/) | 经验证的自动化脚本 |
+| [tests/cases/README.md](tests/cases/README.md) | 可复用用例 4 层资产导航与模板（[tests/cases/](tests/cases/)） |
+| [tests/scripts/README.md](tests/scripts/README.md) | 工作区只读检查脚本 [workspace_lint.py](tests/scripts/workspace_lint.py) 与自动化脚本索引 |
 | [tests/data/](tests/data/) | 非敏感样例与数据约定 |
 | [tasks/](tasks/) | 可复用任务定义 |
 | `.runtime/` | 本机计划、执行记录、结果、日志、截图、报告与缓存；整体忽略 |
@@ -151,6 +151,6 @@ Run ID 使用 UTC，记录展示时间须写明时区。初始化已建立 `.run
 
 ## 当前工作区资产概览
 
-已提供规范与文档（[AGENTS.md](AGENTS.md)、[项目说明](docs/project.md)、[系统架构说明](docs/architecture.md)、[业务错误码全量映射](docs/biz-codes.md)、[模型分组路由与积分计费说明](docs/模型分组路由与积分计费说明.md)、已确认经验 `K-001`～`K-012` 见 [knowledge.md](docs/knowledge.md)）、6 个项目内技能（`kb-test-design`、`kb-test-execution`、`kb-suite-runner`、`kb-bug-analyse`、`kb-db-query`、`zentao-qa`）、跨环境核心回归测试集 [KB-SUITE-001.md](tests/cases/KB-SUITE-001.md) 及门禁渲染与对话 CLI 自动化单元测试。
+已提供规范与文档（[AGENTS.md](AGENTS.md)、[项目说明](docs/project.md)、[系统架构说明](docs/architecture.md)、[业务错误码全量映射](docs/biz-codes.md)、[模型分组路由与积分计费说明](docs/模型分组路由与积分计费说明.md)、已确认经验 `K-001`～`K-012` 见 [knowledge.md](docs/knowledge.md)）、6 个项目内技能（`kb-test-design`、`kb-test-execution`、`kb-suite-runner`（含参数化引擎 [run_suite.py](.agents/skills/kb-suite-runner/scripts/run_suite.py)）、`kb-bug-analyse`、`kb-db-query`（含常用只读 SQL 速查表）、`zentao-qa`）、用例资产地图 [tests/cases/README.md](tests/cases/README.md)、只读检查器 [workspace_lint.py](tests/scripts/workspace_lint.py)、跨环境核心回归测试集 [KB-SUITE-001.md](tests/cases/KB-SUITE-001.md) 及全栈离线单元测试。
 
 正式产品需求、团队负责人与受控证据归档约定见 [docs/project.md](docs/project.md)（待持续补充）；本工作区不包含 CI/CD、集中平台、自动调度或 Docker 构建。
