@@ -1,6 +1,6 @@
 # KuaiBuddy 系统架构与核心机制（beta 分支）
 
-> 本文档基于 `/Users/linjt/Documents/kst-projects/kuaibuddy-projects/` 各仓库 `beta` 分支源码扫描整理，最近核对日期：`2026-11-18`。仅记录代码中可验证的结构、契约与机制，不替代正式产品需求。
+> 本文档基于 `/Users/linjt/Documents/kst-projects/kuaibuddy-projects/` 各仓库 `beta` 分支源码扫描整理，最近核对日期：`2026-11-18`（`dev1.13` 重要演进：受管模型分组路由与峰谷计费、子代理禁用已于 `2026-11-27` / `2026-11-28` 同步标注）。仅记录代码中可验证的结构、契约与机制，不替代正式产品需求。
 
 ## 1. 仓库与服务全景
 
@@ -45,9 +45,11 @@
 
 ## 4. 模型选择、上下文与容灾
 
-依据 `ModelSelector.java` 与 `AgentFactory.java`：
+依据 `ModelSelector.java` 与 `AgentFactory.java`（适用于关闭受管目录时的兜底模式）：
 - **会话粘性与容量控制**：按 `CompanyUserKey + threadId` 在 Redis 维护主模型粘性绑定（`PIN_TTL = 3 小时`），同时按候选列表偏好序检查并发占用与冷却状态；若主模型异常触发 `markCooldown`，则单向迁移至下一个未冷却候选。
 - **主备模型与上下文窗口**：每次装配同时构建 `PRIMARY` 与 `FALLBACK` 两个 `OpenAIChatModel`，默认上下文窗口 `128,000` tokens，并配置上下文压缩（`CompactionConfig`）与工具结果驱逐（`ToolResultEvictionConfig`）；超限时抛出 `ContextBudgetExceededException`（`BizCode 4054`）。
+
+> **`dev1.13` 演进说明**：当 `kuaibuddy.model-management.enabled = true` 时，主对话、识图与追问改为由 `ManagedModelRoutingService` / `ManagedModelMiddleware` 执行受管模型目录、分组优先级（`专家 > 公司 > 平台默认`）、有序候选池同轮切换及峰谷两级倍率计费（`Role.PUBLIC_MAIN` 兜底不写 `pin`），详见 [模型分组路由与积分计费说明.md](模型分组路由与积分计费说明.md)。
 
 ## 5. 工具、Skill、沙箱与长期记忆
 
@@ -62,7 +64,7 @@
   - 技能：`query_skill` / `save_skill` / `load_skill_through_path` / `skill_manage` / `propose_skill`
   - 计划与待办：`plan_enter` / `plan_write` / `plan_exit`、`todo_write`
   - 记忆与会话：`memory_search` / `memory_get` / `memory_save`、`session_search` / `session_list` / `session_history`
-  - 异步与多代理：`task_output` / `task_cancel` / `task_list` / `wait_async_results`、`agent_spawn` / `agent_send` / `agent_list` / `agent_generate`、`team`
+  - 异步与多代理：`task_output` / `task_cancel` / `task_list` / `wait_async_results`、`agent_spawn` / `agent_send` / `agent_list` / `agent_generate`、`team`（注：子代理能力已在 `dev1.13` 取消／禁用，已于 `2026-11-27` 在测试环境与预生产环境验证）
   - 千锤与在线配置助手（MCP + 本地工具）：`dialog_process_*`、`dialog_record_query`、`dialog_query_records`、`script_diagnostic_strategy_get_latest`、`faq_robot_template_*`、`qianchui_get_mcp_token`、`qianchui_diagnosis_ready`、`qianchui_load_diagnosis_card`、`qianchui_optimized_configs_ready`、`allocation_rule_query`、`agent_info_query`、`schedule_query`、`visitor_query`、`operation_log_query`、`robot_channel_query`、`kb_query`、`huolian_rule_query`、`sop_query`、`channel_auth_query`、`role_permission_query`、`channel_shop_query`、`ping`
 - **静默工具（`SILENT_TOOL_KEYS`）**：`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping` —— **不落库、不透出 SSE**。
 - **默认禁用**：`AgentFactory` 默认将 `web_search` 加入 `deny` 列表（未提供服务凭据时禁用）。

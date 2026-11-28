@@ -16,14 +16,17 @@
 
 ## K-002：主模型采用会话粘性与异常冷却单向迁移机制
 - 类型：测试策略
-- 验证状态：已确认（源码核查）
-- 适用模块与版本：`service-agent` `ModelSelector.java`（`beta` 分支 `3b72b2b`）
+- 验证状态：已确认（源码核查＋实测）
+- 适用模块与版本：`service-agent` `ModelSelector.java`（`beta` 分支 `3b72b2b`）；`dev1.13` 启用受管模型目录后为 `ManagedModelRoutingService` / `ManagedModelMiddleware`
 - 适用条件：多轮对话及并发压测场景
-- 结论或建议：`ModelSelector` 按 `CompanyUserKey + threadId` 在 Redis 缓存主模型绑定（`PIN_TTL = 3 小时`），并校验候选模型并发容量与冷却状态；若当前模型异常触发 `markCooldown`，会话会单向迁移至下一个未冷却候选，且 `AgentFactory` 另行装配 `FALLBACK` 备模型。排查同一会话回复风格或能力突变时，应按单个 `runId` 核查 Langfuse 中的实际模型，不能假设整段会话始终使用同一模型。
-- 依据：`service-agent` `ModelSelector.java`、`AgentFactory.java`
+- 结论或建议：
+  - `kuaibuddy.model-management.enabled = false` 时：`ModelSelector` 按 `CompanyUserKey + threadId` 在 Redis 缓存主模型绑定（`PIN_TTL = 3 小时`），并校验候选模型并发容量与冷却状态；若当前模型异常触发 `markCooldown`，会话会单向迁移至下一个未冷却候选，且 `AgentFactory` 另行装配 `FALLBACK` 备模型。
+  - `dev1.13` 启用受管模型目录（`kuaibuddy.model-management.enabled = true`）后：改由 `ManagedModelRoutingService` 与 `ManagedModelMiddleware` 接管分组路由（`专家 > 公司 > 平台默认`）、有序候选池与同连接去重；粘性按 `environment + CompanyUserKey + threadId + revision` 隔离，且仅 `Role.GROUP` 成功写 `pin`、`Role.PUBLIC_MAIN` 兜底成功不写 `pin`。详见 [模型分组路由与积分计费说明.md](模型分组路由与积分计费说明.md)。
+  - 排查同一会话回复风格或能力突变时，应按单个 `runId` 核查 Langfuse 中的实际模型，不能假设整段会话始终使用同一模型。
+- 依据：`service-agent` `ModelSelector.java`、`AgentFactory.java`；`origin/dev1.13` 源码与 `2026-11-27` 测试环境实证整理（[模型分组路由与积分计费说明.md](模型分组路由与积分计费说明.md)）
 - 关联任务／用例：[TASK-001](../tasks/TASK-001-基础对话回归.md)
 - 确认人：Agent 代码核查（用户授权知识沉淀）
-- 最近核对日期：2026-11-18
+- 最近核对日期：2026-11-28
 - 失效条件或复核提示：模型路由策略或 `PIN_TTL` 配置变更时需复核
 
 ## K-003：静默工具调用不落库且不透出 SSE，排查需查 Langfuse/ELK
@@ -84,22 +87,6 @@
 - 最近核对日期：2026-11-22
 - 失效条件或复核提示：`BizCode.java` 枚举增删或文案调整时同步更新 [biz-codes.md](biz-codes.md)
 
-## 知识条目模板（不是已确认知识）
-
-```markdown
-## K-<唯一编号>：<标题>
-- 类型：风险经验／已知缺陷／排查经验／测试策略
-- 验证状态：已确认
-- 适用模块与版本：<填写>
-- 适用条件：<触发条件与边界>
-- 结论或建议：<可复用内容>
-- 依据：<正式资料、可访问的缺陷链接、受控证据归档及必要 Run 标识>
-- 关联任务／用例：<仓库内路径或编号>
-- 确认人：<填写>
-- 最近核对日期：<YYYY-MM-DD>
-- 失效条件或复核提示：<版本、规则变更等>
-```
-
 ## K-007：ego-browser 截图保存须使用 copyFileSync 复制临时文件路径
 - 类型：工具经验
 - 验证状态：已确认（实测验证）
@@ -107,7 +94,7 @@
 - 适用条件：使用 `ego-browser nodejs` 执行 `await page.screenshot()` 保存截图至本地目录时
 - 结论或建议：`page.screenshot()` 返回的是临时 PNG 文件路径字符串，而非图片二进制 `Buffer`。切勿直接 `fs.writeFileSync(targetPath, await page.screenshot())`（会写入 76B 路径字符串导致图片损坏），应使用 `fs.copyFileSync(await page.screenshot(), targetPath)` 并可用 `file` 命令校验 PNG 文件头。
 - 依据：2026-11-25 `MAN-004` 预生产 UI 测试实测验证（`PNG image data, 1500 x 798`）。
-- 关联任务／用例：[KB-RELEASE-MANUAL-001.md](tests/cases/KB-RELEASE-MANUAL-001.md)
+- 关联任务／用例：[KB-RELEASE-MANUAL-001.md](../tests/cases/KB-RELEASE-MANUAL-001.md)
 - 确认人：用户确认沉淀
 - 最近核对日期：2026-11-25
 - 失效条件或复核提示：`ego-browser` 升级并变更 `page.screenshot()` 返回值类型时复核
@@ -141,5 +128,62 @@
 - 确认人：用户确认沉淀（2026-11-26）
 - 最近核对日期：2026-11-26
 - 失效条件或复核提示：生图模型候选池／积分定价调整，或 `LibraryServiceImpl.delete` 改为延迟异步清理 COS 时复核
+
+## K-010：生产与预生产共用 Langfuse / MySQL 时的四维归属核验方法与跨环境扫描假象
+- 类型：排查经验
+- 验证状态：已确认（配置对照＋实测验证）
+- 适用模块与版本：所有使用 `kb-bug-analyse` / `kb-db-query` 排查 KuaiBuddy 生产或预生产问题的场景
+- 结论或建议：
+  1. **四维交叉核验运行归属**：用户反馈标注的“生产/预生产”可能与实际运行环境不一致，在共享观测（`prd`）与共用 MySQL（`buddy_agent`）下不可仅凭口述或单一模型名定性，应按四维交叉核验：
+     - **沙箱执行 URL**：对照 `nacos-kuaibuddy-生产` 与 `nacos-kuaibuddy-预生产` 的 `service-agent.yaml`；
+     - **专家环境标识**：核查 `buddy_agent.agents.env`（预生产对应 `env-tag: test`）；
+     - **ELK 实例宿主**：核对 `kst-logs-kuaibuddy_service_agent-*` 是否仅采集生产节点而未覆盖预生产节点；
+     - **默认主模型配置**：仅作辅助佐证（会话切模或动态改配时不可单独定性）。
+  2. **跨环境扫描假象**：因两环境共用 MySQL 但 Redis 隔离，生产 `service-job` 会扫到预生产新建的 `threadId` 并在 ELK 输出 `coldStoreAgentState Redis 中不存在 AgentState，跳过迁移`，此属跨环境共享库正常现象，不应误判为 ELK 漏采单条日志。
+- 依据：`2026-11-26` 双 Run 排查脱敏结论（Nacos 两环境配置对照、MySQL `agents.env` 与 ELK 实例清单核实）
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[K-005](#k-005langfuse-trace-与-kuaibuddy-业务标识精确映射规则)
+- 确认人：用户确认沉淀（2026-11-28）
+- 最近核对日期：2026-11-28
+- 失效条件或复核提示：若后续预生产接入独立 Langfuse/MySQL 或接入 ELK 日志采集时复核
+
+## K-011：沙箱 `execute` 缺省 60s 交换超时叠加 legacy 协议触发 `4053` 熔断的定位方法
+- 类型：排查经验
+- 验证状态：已确认（源码核查＋实测验证）
+- 适用模块与版本：`service-agent` 沙箱执行链路（`beta@3b72b2bb` 及引入沙箱超时契约后的预生产／生产环境）
+- 结论或建议：`ToolkitFactory`（`#L60-L61, L145-L164`）对未传 `timeout` 的 `execute` 调用默认采用 `30s` 命令超时、HTTP 交换超时固定为 `timeout + 30s = 60s`（不受 Nacos `per-attempt-timeout-seconds` 直接覆盖）。当沙箱运行时不支持 capabilities 端点（ELK `CommandExecutor` 打印 WARN `Runtime capabilities returned 404; using legacy execution protocol without a guaranteed remote timeout.`）时，远端无法保证在 `30s` 主动终止并返回 `exitCode=124`，导致超 `30s` 命令拖至 ~`60s` 触发 `ExecStatusUnknownException`，由 `EnvInjectingK8sSandbox` 与 `RunLifecycle` 按 `BizCode 4053`（`SANDBOX_CONNECTION_UNKNOWN`）立即熔断整轮。排查 `4053` 优先三步核查：① Langfuse 检查 `execute` 是否缺省 `timeout` 且耗时卡在 ~`60s`（同轮显式传大 `timeout` 的长命令可作对照）；② ELK 核对是否存在 `Runtime capabilities returned 404` WARN；③ 下一轮验证沙箱内预期文件是否实际已落盘，区分“远端已落盘但回传未知”与“沙箱真实失联”。
+- 依据：`service-agent` `ToolkitFactory.java#L60-L61, L145-L164`、`EnvInjectingK8sSandbox.java#L101-L133`、`RunLifecycle.java#L213-L227`；`2026-11-26` 预生产连续 3 轮未传 `timeout` 均在 ~`60s` 熔断而同轮显式传 `timeout=280`（耗时 `50.6s`）正常完成之脱敏实测及生产 ELK 404 WARN 证据
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[biz-codes.md](biz-codes.md)（`4053`）
+- 确认人：用户确认沉淀（2026-11-28）
+- 最近核对日期：2026-11-28
+- 失效条件或复核提示：沙箱运行时升级支持 capabilities（返回 200）或调整 `SHELL_DEFAULT_TIMEOUT_SECONDS` / `SHELL_EXCHANGE_MARGIN` 时复核
+
+## K-012：`kst-im-cli` 渠道统计限制与 KST/KICP「1句有效对话/获联率」口径核对
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋脱敏生产库交叉核对；在线报表个别后端 SQL 细节待进一步确认）
+- 适用模块与版本：使用 `kst-im-cli` 及 KST/KICP 开展渠道看数与获联率核对的场景（重点涉及小红书及在线客服渠道）
+- 结论或建议：
+  1. **`kst-im-cli` 已知限制**：① `stats basic-board channel` 返回列受租户 `online_record.history_report` 看板列配置控制，未配绝对数列时仅靠比率反推易出现舍入偏差；② `history channel` / `history web` 仅返回开口对话（`VISITORSENDNUM > 0`），不含 0 开口会话，且 `--page` 分页存在返回重复结果的异常（需按天切分并留意单日 500 条截断风险）；③ 对曾经建卡（`WX_VISITORCARD`）的访客，`history channel` 可能将其此前未留联的前置会话也标为 `contacted: true`；④ `history channel` 未透出 `WX_DIALOGINFOHIS.DIALOGCLUES`（如 `渠道物料获联;`），不可用聊天关键词正则替代底层字段，且须注意“留号 + 物料获联”同会话重叠不能重复计入总线索。
+  2. **「1句获联率」与小红书口径**：在 KST 在线客服（`KstAdmin` `MessageNoticeConditionEnum.java#L104-L118`、`getContactBy*WithOneRate`）与 KICP（`KstAdminUI/src/components/KicpMgr/CustomerData/data.jsx#L334,#L685-L752`、`RedisKicpSettingService.java#L1077-L1099`）中，「1句（一句话）获联率」指 **1句有效对话／开口对话（访客发言 `>= 1` 句，KICP 为 `(visitorRecordCount >= 1 && robotRecordCount >= 1) || hasEffective`）的获联率**，绝非 `VISITORSENDNUM == 1`；需与「1句话留电」（`phoneContact1Count` / `CONTACTVISITORMSGCOUNT = 1`，即访客首句留号且不含物料获联）区分。小红书物料获联的底层权威标识为 ClickHouse `ks_channel.WX_DIALOGINFOHIS.DIALOGCLUES` 含 `渠道物料获联;`（对应 KICP `ROBOT_HD_DIALOG_INFO.CHANNELMATERIALCONTACT = 1`）；进线笔记卡片与 `[留资]` 系统消息底层均计入 `RECTYPE=1`（`VISITORSENDNUM`）；0 开口会话可能源于平台/客服主动追粉邀约（`SUBTYPE = THIRD_CUST`），不能未经核查直接归因于访客未发言。
+- 依据：`KstAdmin` `MessageNoticeConditionEnum.java#L104-L118`、`KstAdminUI` `CustomerData/data.jsx#L334,#L685-L752`、`RedisKicpSettingService.java#L1077-L1099` 及 `2026-11-25` 脱敏生产库交叉核对结论
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)
+- 确认人：用户确认沉淀（2026-11-28）
+- 最近核对日期：2026-11-28
+- 失效条件或复核提示：`kst-im-cli` 修复 `contacted` 判定或 `--page` 分页缺陷，或在线统计/KICP 口径调整时复核
+
+## 知识条目模板（不是已确认知识）
+
+```markdown
+## K-<唯一编号>：<标题>
+- 类型：风险经验／已知缺陷／排查经验／测试策略
+- 验证状态：已确认
+- 适用模块与版本：<填写>
+- 适用条件：<触发条件与边界>
+- 结论或建议：<可复用内容>
+- 依据：<正式资料、可访问的缺陷链接、受控证据归档及必要 Run 标识>
+- 关联任务／用例：<仓库内路径或编号>
+- 确认人：<填写>
+- 最近核对日期：<YYYY-MM-DD>
+- 失效条件或复核提示：<版本、规则变更等>
+```
 
 其他成员无法直接访问本机 `.runtime/`。用于共享知识的关键依据应提供脱敏摘要或受控归档引用；失效条目保留编号并标记失效及替代条目。

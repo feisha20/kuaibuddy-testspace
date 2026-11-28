@@ -137,8 +137,8 @@ Run ID 使用 UTC，记录展示时间须写明时区。初始化已建立 `.run
 - 可用 `codex/任务名称` 分支管理变更；提交说明使用中文，不自动提交或推送。
 - 关键证据保留至结论复核、缺陷处理或交付完成；团队保留期限和受控归档位置尚待补充。其他成员无法从 Git 获取本机执行记录。
 
-## 当前初始化范围
+## 当前工作区资产概览
 
-已提供目录、规则、两个项目技能、任务与用例模板、一个待完善的对话回归任务和用例，以及 Run 模板。当前没有已验证业务规则、自动化测试脚本或真实业务测试结果；未连接环境，未启动浏览器。
+已提供规范与文档（[AGENTS.md](AGENTS.md)、[项目说明](docs/project.md)、[系统架构说明](docs/architecture.md)、[业务错误码全量映射](docs/biz-codes.md)、[模型分组路由与积分计费说明](docs/模型分组路由与积分计费说明.md)、已确认经验 `K-001`～`K-012` 见 [knowledge.md](docs/knowledge.md)）、6 个项目内技能（`kb-test-design`、`kb-test-execution`、`kb-suite-runner`、`kb-bug-analyse`、`kb-db-query`、`zentao-qa`）、跨环境核心回归测试集 [KB-SUITE-001.md](tests/cases/KB-SUITE-001.md) 及门禁渲染与对话 CLI 自动化单元测试。
 
-项目负责人、正式需求、环境入口及证据归档约定见 docs/project.md，待团队填写。不包含 CI/CD、集中平台、自动调度或 Docker 构建。
+正式产品需求、团队负责人与受控证据归档约定见 [docs/project.md](docs/project.md)（待持续补充）；本工作区不包含 CI/CD、集中平台、自动调度或 Docker 构建。
