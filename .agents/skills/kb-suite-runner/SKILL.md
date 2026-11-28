@@ -36,11 +36,11 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 ### 步骤 1：范围确认与环境预检
 
 1. 明确目标环境（`test` / `preprod` / `prod`）、本次执行的 Case 子集（支持单用例、局部组合或全量回归），以及是否复用长期 `TASK_ID`（默认单次请求不分配 `TASK_ID`）。执行前先读取 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中对应 `CASE-xx` 小节，确认最新提示词、前置门槛与验收口径。
-2. 执行一次登录刷新令牌缓存（禁止打印令牌原文）：
+2. 执行一次登录刷新对应环境的隔离令牌缓存（禁止打印令牌原文）：
    ```bash
    KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json
    ```
-   若包含 `CASE-08`，拍完 Step 0 基线后全程复用 `.runtime/cache/kuaibuddy-preprod/token.json` 中的 `accessToken`，不要再次登录以免影响积分基线核对。
+   登录默认按环境与身份隔离保存在 `.runtime/cache/kuaibuddy/token-<env>-<hash>.json`（可通过返回的 `tokenPath` 或 `kb_e2e.js token-path` 获取，也可直接用 `kb_e2e.js api` 调用站内接口）。若包含 `CASE-08`，拍完 Step 0 基线后全程复用该隔离缓存文件中的 `accessToken`，不要再次登录以免影响积分基线核对。
 3. **前置门禁与配置采集**：
    - 检查运维窗口 `GET /service/agent/api/v1/agent/maintenance`（须 `enabled == false`）与积分余额 `POST /web/agent/api/v1/points/account`（`CASE-08` 需 `> 10` 积分，`CASE-10` 需 `> 150` 积分）。
    - **环境配置采集（DBX MCP）**：通过 `dbx` 服务调用 `dbx_nacos_get_config`（在 DeepSeek Harness 中经 `call_mcp_tool` 传 `ServerName="dbx"`, `ToolName="dbx_nacos_get_config"`）只读读取 `data_id="service-agent.yaml"`、`group="DEFAULT_GROUP"`（`connection_name`：`test` 用 `nacos-kuaibuddy-tkf`，`preprod` 用 `nacos-kuaibuddy-预生产`，`prod` 仅在获授权后用 `nacos-kuaibuddy-生产`），提取 `envConfig` 六项展示字段与 `CASE-02` 压缩阈值。
@@ -49,9 +49,18 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 
 ### 步骤 2：初始化独立 Run 目录
 
-统一使用本技能脚本初始化（严禁覆盖历史目录）：
+统一使用本技能脚本初始化（严禁覆盖历史目录）。**周期回归或发版全量/局部回归推荐复用长期任务 [TASK-005](../../../tasks/TASK-005-核心能力跨环境回归.md)**：
 
 ```bash
+# 周期／发版回归（归档至 .runtime/tasks/TASK-005-核心能力跨环境回归/）
+python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
+  --task-id TASK-005 \
+  --summary "核心能力跨环境回归" \
+  --run-summary "<本次环境与范围，如：预生产全量回归>" \
+  --env <test|preprod|prod> \
+  --init-report-json
+
+# 临时单次专项回归（不带 --task-id，归档至 .runtime/requests/）
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
   --summary "<对象模块+验证目标，如：预生产核心能力局部回归>" \
   --run-summary "<本次具体范围>" \
@@ -59,7 +68,7 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
   --init-report-json
 ```
 
-若复用既有长期任务，补充 `--task-id TASK-xxx`。脚本会自动创建 `.runtime/requests/...` 或 `.runtime/tasks/...` 目录、`logs/ screenshots/ artifacts/`、填充 `plan.md / execution.md / result.md`、采集当前 `gitCommit` 与 `worktreeDirty`，并在 `artifacts/report-data.json` 生成初始骨架。随后补全 `plan.md` 中的范围、依据与清理边界。
+脚本会自动创建 `.runtime/tasks/...` 或 `.runtime/requests/...` 目录、`logs/ screenshots/ artifacts/`、预填 `plan.md / execution.md / result.md` 中的时间、当前 `gitCommit` 与 `worktreeDirty`，并在 `artifacts/report-data.json` 生成初始骨架。随后补全 `plan.md` 中的范围、依据与清理边界。
 
 ### 步骤 3：按用例规范执行与多口径取证
 

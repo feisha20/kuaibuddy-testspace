@@ -126,6 +126,13 @@ class SuiteHelperTests(unittest.TestCase):
                 self.assertNotIn("{{RUN_ID}}", txt)
                 self.assertIn(info["runId"], txt)
 
+            plan_txt = (run_dir / "plan.md").read_text(encoding="utf-8")
+            result_txt = (run_dir / "result.md").read_text(encoding="utf-8")
+            self.assertIn(info["startedAt"], plan_txt)
+            self.assertIn(info["gitCommit"], plan_txt)
+            self.assertIn(info["startedAt"], result_txt)
+            self.assertIn(info["gitCommit"], result_txt)
+
             skeleton_path = run_dir / "artifacts" / "report-data.json"
             self.assertTrue(skeleton_path.is_file())
             chk = run_cli("check-and-render", "--check-only", "--data", str(skeleton_path))
@@ -201,7 +208,10 @@ class SuiteHelperTests(unittest.TestCase):
             root = Path(tmp)
             for label, mutator in [
                 ("knowledge-md", lambda d: d["aiSummary"]["sections"][0]["items"].append("详见 docs/knowledge.md")),
+                ("k-001", lambda d: d["aiSummary"].update({"recommendation": "参考 K-001 处理"})),
                 ("k-008", lambda d: d["aiSummary"].update({"recommendation": "参考 K-008 处理"})),
+                ("k-010-cjk", lambda d: d["aiSummary"]["sections"][0]["items"].append("按K-010核验归属")),
+                ("k-012", lambda d: d["aiSummary"].update({"headline": "详见 K-012 口径"})),
                 ("agent-label", lambda d: d["aiSummary"].update({"source": "Agent 实测归纳"})),
                 ("runtime-in-env", lambda d: d["envConfig"].update({"source": ".runtime/cache/nacos.yaml"})),
             ]:
@@ -211,6 +221,14 @@ class SuiteHelperTests(unittest.TestCase):
                 fp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
                 res = run_cli("check-and-render", "--check-only", "--data", str(fp))
                 self.assertEqual(res.returncode, 1, f"{label} 应被门禁阻断: {res.stdout} {res.stderr}")
+
+            # 合法模型名与生图规格 K1 不应被 K-\d{3,} 误杀
+            ok_doc = make_valid_payload()
+            ok_doc["aiSummary"]["headline"] = "主模型 kimi-k2.8-preview 与规格 K1 生图回归全部通过。"
+            ok_fp = root / "allow-k1-kimi.json"
+            ok_fp.write_text(json.dumps(ok_doc, ensure_ascii=False), encoding="utf-8")
+            ok_res = run_cli("check-and-render", "--check-only", "--data", str(ok_fp))
+            self.assertEqual(ok_res.returncode, 0, f"合法规格/模型不应被误杀: {ok_res.stdout} {ok_res.stderr}")
 
     def test_hygiene_blocks_secrets_and_status_contradiction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

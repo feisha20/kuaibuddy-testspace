@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 import argparse
-import os
-from local_config import load_local_config
-load_local_config()
-import json
-import urllib.request
-import urllib.error
 import base64
-from pathlib import Path
 from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import urllib.error
+import urllib.request
 
-ES_CONFIG = {env: {'url': os.environ.get(f"KB_ELK_{env.upper()}_URL", ""), 'user': os.environ.get(f"KB_ELK_{env.upper()}_USER", ""), 'password': os.environ.get(f"KB_ELK_{env.upper()}_PASSWORD", ""), 'index': os.environ.get(f"KB_ELK_{env.upper()}_INDEX", "")} for env in ('prd', 'test', 'dev')}
+from local_config import load_local_config
+
+load_local_config()
+
+ES_CONFIG = {
+    env: {
+        "url": os.environ.get(f"KB_ELK_{env.upper()}_URL", ""),
+        "user": os.environ.get(f"KB_ELK_{env.upper()}_USER", ""),
+        "password": os.environ.get(f"KB_ELK_{env.upper()}_PASSWORD", ""),
+        "index": os.environ.get(f"KB_ELK_{env.upper()}_INDEX", ""),
+    }
+    for env in ("prd", "test", "dev")
+}
 
 
 def make_auth_header(cfg):
@@ -22,8 +32,9 @@ def make_auth_header(cfg):
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def es_search(cfg, body):
-    url = f"{cfg['url']}/{cfg['index']}/_search"
+def es_search(cfg, body, index_override=None):
+    target_index = index_override or cfg["index"]
+    url = f"{cfg['url']}/{target_index}/_search"
     data = json.dumps(body).encode()
     req = urllib.request.Request(
         url,
@@ -43,7 +54,7 @@ def es_search(cfg, body):
         raise SystemExit(1)
 
 
-def build_query(keywords, mode, time_from, time_to, logger=None, level=None):
+def build_query(keywords, mode, time_from, time_to, logger=None, level=None, exclude=None):
     must_clauses = []
     if time_from or time_to:
         time_range = {}
@@ -67,16 +78,55 @@ def build_query(keywords, mode, time_from, time_to, logger=None, level=None):
             should = [{"match_phrase": {"message": kw}} for kw in keywords]
             must_clauses.append({"bool": {"should": should, "minimum_should_match": 1}})
 
-    return {"bool": {"must": must_clauses}} if must_clauses else {"match_all": {}}
+    must_not_clauses = [{"match_phrase": {"message": kw}} for kw in (exclude or []) if kw]
+    if not must_clauses and not must_not_clauses:
+        return {"match_all": {}}
+
+    bool_body = {}
+    if must_clauses:
+        bool_body["must"] = must_clauses
+    if must_not_clauses:
+        bool_body["must_not"] = must_not_clauses
+    return {"bool": bool_body}
 
 
-def fetch_logs(cfg, keywords, mode, time_from, time_to, max_lines, logger=None, level=None):
-    query = build_query(keywords, mode, time_from, time_to, logger, level)
+def extract_host(src):
+    if not isinstance(src, dict):
+        return ""
+    host = src.get("host")
+    if isinstance(host, dict):
+        return str(host.get("name") or host.get("hostname") or "").strip()
+    if isinstance(host, str):
+        return host.strip()
+    return ""
+
+
+def format_hit_line(src):
+    if not isinstance(src, dict):
+        return "[]"
+    ts = src.get("@timestamp", "")
+    msg = src.get("message", "")
+    parts = [f"[{ts}]"]
+    host = extract_host(src)
+    level = str(src.get("loglevel") or "").strip()
+    logger = str(src.get("logger") or "").strip()
+    if host:
+        parts.append(f"[{host}]")
+    if level:
+        parts.append(f"[{level}]")
+    if logger:
+        parts.append(f"[{logger}]")
+    parts.append(str(msg))
+    return " ".join(parts)
+
+
+def fetch_logs(cfg, keywords, mode, time_from, time_to, max_lines, logger=None, level=None, exclude=None, index_override=None):
+    query = build_query(keywords, mode, time_from, time_to, logger, level, exclude=exclude)
     body = {
         "query": query,
         "size": min(max_lines, 500),
         "sort": [{"@timestamp": "asc"}],
-        "_source": ["@timestamp", "message"],
+        "_source": ["@timestamp", "message", "host", "logger", "loglevel"],
     }
 
     all_hits = []
@@ -84,7 +134,7 @@ def fetch_logs(cfg, keywords, mode, time_from, time_to, max_lines, logger=None, 
     while len(all_hits) < max_lines:
         remaining = max_lines - len(all_hits)
         body["size"] = min(remaining, 500)
-        result = es_search(cfg, body)
+        result = es_search(cfg, body, index_override=index_override)
         if not total_count:
             total_raw = result.get("hits", {}).get("total", 0)
             total_count = total_raw.get("value", 0) if isinstance(total_raw, dict) else int(total_raw)
@@ -104,30 +154,42 @@ def fetch_logs(cfg, keywords, mode, time_from, time_to, max_lines, logger=None, 
     return all_hits, total_count
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Search ELK logs for service-agent")
-    parser.add_argument("--env", choices=["prd", "test", "dev"], required=True,
-                        help="Environment: prd, test or dev (default: prd)")
+def build_parser():
+    parser = argparse.ArgumentParser(description="Search ELK logs for KuaiBuddy services")
+    parser.add_argument("--env", choices=["prd", "test", "dev"], required=True, help="Environment: prd, test or dev")
     parser.add_argument("--keywords", nargs="*", default=None, help="Search keywords (optional when using --logger/--level)")
+    parser.add_argument("--exclude", nargs="*", default=None, help="Exclude keywords via bool.must_not match_phrase")
     parser.add_argument("--mode", choices=["and", "or"], default="and")
     parser.add_argument("--time-from", default=None, help="ISO timestamp start")
     parser.add_argument("--time-to", default=None, help="ISO timestamp end")
-    parser.add_argument("--logger", default=None,
-                        help="Filter by logger name prefix (e.g. io.agentscope), matched on logger.keyword — 用于捞框架层日志（不带 runId）")
-    parser.add_argument("--level", default=None,
-                        help="Filter by log level (e.g. WARN, ERROR), matched on loglevel")
+    parser.add_argument(
+        "--logger",
+        default=None,
+        help="Filter by logger name prefix (e.g. io.agentscope), matched on logger.keyword — 用于捞框架层日志（不带 runId）",
+    )
+    parser.add_argument("--level", default=None, help="Filter by log level (e.g. WARN, ERROR), matched on loglevel")
+    parser.add_argument("--index", default=None, help="覆盖配置默认索引名（如查 service-job、web-agent 等索引）")
+    parser.add_argument("--format", choices=["md", "json"], default="md", help="输出格式（默认 md；json 额外写出 elk.json）")
     parser.add_argument("--output-dir", required=True, help="Output directory")
     parser.add_argument("--max-lines", type=int, default=500)
+    return parser
+
+
+def main():
+    parser = build_parser()
     opts = parser.parse_args()
 
     cfg = ES_CONFIG[opts.env]
-    if not all(cfg.get(k) for k in ("url", "user", "password", "index")):
+    target_index = opts.index or cfg.get("index", "")
+    if not all(cfg.get(k) for k in ("url", "user", "password")) or not target_index:
         parser.error("缺少当前环境的 ELK 配置；请检查本机环境变量。")
     output_dir = Path(opts.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Using ELK env: {opts.env} ({cfg['url']}, index: {cfg['index']})")
+    print(f"Using ELK env: {opts.env} ({cfg['url']}, index: {target_index})")
     print(f"Searching ELK: keywords={opts.keywords} mode={opts.mode}")
+    if opts.exclude:
+        print(f"  exclude: {opts.exclude}")
     if opts.logger:
         print(f"  logger~: {opts.logger}*")
     if opts.level:
@@ -137,15 +199,29 @@ def main():
     if opts.time_to:
         print(f"  time-to: {opts.time_to}")
 
-    hits, total_count = fetch_logs(cfg, opts.keywords, opts.mode, opts.time_from, opts.time_to,
-                                   opts.max_lines, opts.logger, opts.level)
+    hits, total_count = fetch_logs(
+        cfg,
+        opts.keywords,
+        opts.mode,
+        opts.time_from,
+        opts.time_to,
+        opts.max_lines,
+        opts.logger,
+        opts.level,
+        exclude=opts.exclude,
+        index_override=target_index,
+    )
     print(f"Fetched {len(hits)} log entries (total matching: {total_count})")
 
+    hosts = sorted({extract_host(h.get("_source", {})) for h in hits if extract_host(h.get("_source", {}))})
     elk_file = output_dir / "elk.md"
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     header = f"\n---\n\n## 查询 ({now})\n\n"
     header += f"- env: {opts.env}\n"
+    header += f"- index: {target_index}\n"
     header += f"- keywords: {opts.keywords}\n"
+    if opts.exclude:
+        header += f"- exclude: {opts.exclude}\n"
     header += f"- mode: {opts.mode}\n"
     if opts.logger:
         header += f"- logger~: {opts.logger}*\n"
@@ -155,20 +231,37 @@ def main():
         header += f"- time-from: {opts.time_from}\n"
     if opts.time_to:
         header += f"- time-to: {opts.time_to}\n"
+    if hosts:
+        header += f"- hosts: {hosts}\n"
     header += f"- 结果: {len(hits)}/{total_count} 条\n\n```\n"
 
-    log_lines = []
-    for hit in hits:
-        src = hit.get("_source", {})
-        ts = src.get("@timestamp", "")
-        msg = src.get("message", "")
-        log_lines.append(f"[{ts}] {msg}")
-
+    log_lines = [format_hit_line(hit.get("_source", {})) for hit in hits]
     content = header + "\n".join(log_lines) + "\n```\n"
 
     with open(elk_file, "a", encoding="utf-8") as f:
         f.write(content)
     print(f"Appended to: {elk_file}")
+
+    if opts.format == "json":
+        json_file = output_dir / "elk.json"
+        payload = {
+            "queriedAt": now,
+            "env": opts.env,
+            "index": target_index,
+            "keywords": opts.keywords,
+            "exclude": opts.exclude,
+            "mode": opts.mode,
+            "logger": opts.logger,
+            "level": opts.level,
+            "timeFrom": opts.time_from,
+            "timeTo": opts.time_to,
+            "total": total_count,
+            "hosts": hosts,
+            "hits": [hit.get("_source", {}) for hit in hits],
+        }
+        json_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Written: {json_file}")
+
     return 0
 
 

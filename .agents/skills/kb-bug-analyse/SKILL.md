@@ -30,12 +30,22 @@ description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，�
 
 ```bash
 python3 .agents/skills/kb-bug-analyse/scripts/runid_probe.py --env prd --run-id <runId>
-python3 .agents/skills/kb-bug-analyse/scripts/langfuse_fetch.py --env prd --run-id <runId> --output-dir <当前Run>/artifacts
+python3 .agents/skills/kb-bug-analyse/scripts/langfuse_fetch.py --env prd --run-id <runId> --include-usage --format all --wait-root-end 15 --output-dir <当前Run>/artifacts
 python3 .agents/skills/kb-bug-analyse/scripts/elk_search.py --env prd --keywords <runId> --time-from <开始时间> --time-to <结束时间> --output-dir <当前Run>/logs
 ```
 
-`runid_probe.py` 用于只读探测；`langfuse_fetch.py` 用 observations 游标分页并区分主运行和旁路；`elk_search.py` 支持关键词、logger 和级别。logger 名在部分部署中可能为缩写，须以实际日志为准。缺少配置时应报错，不自动回退其他环境。
+- `runid_probe.py` 用于只读探测（命中 `prd` 时会提醒按四维规则核验实际运行归属）。
+- `langfuse_fetch.py` 使用 `/api/public/v2/observations` 游标分页并区分主运行和旁路：
+  - `--fields` / `--include-usage`（自动补齐 `core,basic,usage,model,time`）/ `--include-io`（含 `io` 字段，**输出或共享前须脱敏**）；
+  - `--format md|json|summary|all`（`summary` 直接向 stdout 输出每步模型、Token 用量、缓存命中率、工具计数/序列含静默工具与错误摘要，便于单行消费）；
+  - `--wait-root-end <秒>`（配合 `--poll-interval`）等待主 run 根 Span 出现 `endTime` 收口后再统计，避免过早拉取漏掉尾部 Span。
+- `elk_search.py` 支持关键词、`--exclude` 降噪过滤、`--logger` 前缀、`--level` 级别、`--index` 覆盖索引（如查 `service-job`、`web-agent`）与 `--format json` 导出，日志行自动带上存在的主机名 `host`、`loglevel` 与 `logger`。缺少配置时直接报错，不自动回退其他环境。
 
-本副本的 Langfuse 脚本当前只整理结构、时间、模型及状态，**未请求也未输出 input/output**，因此不能仅靠它证明工具的参数或具体结果。部分部署支持通过 observations 的 `io` 字段获取输入输出，需在确认权限、服务能力及脱敏要求后选择受支持的方法；不可断言该服务一定没有这些字段。判断工具是否实际执行，应优先使用可用的工具事件、授权后的 trace 输入输出或日志，并明确证据限制。
+### 高频排障核验参考
+
+- **共用观测与环境归属核验**：生产与预生产共用 `prd` Langfuse 与 `buddy_agent` MySQL，分析反馈问题不可仅凭口述或模型名定性，须按 [K-010](../../../docs/knowledge.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象) 从沙箱 URL、`agents.env`、ELK 宿主实例及主模型四维核验，并注意 `coldStoreAgentState` 跨环境扫描假象。
+- **沙箱 `4053` 超时熔断定位**：遇到 `SANDBOX_CONNECTION_UNKNOWN`（`4053`）优先核对 `execute` 是否缺省 `timeout`（默认 `30s+30s=60s` 交换超时）及 ELK 是否出现 `Runtime capabilities returned 404` WARN，详见 [K-011](../../../docs/knowledge.md#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法)。
+
+默认 `--format md` 不请求 `io` 字段时仅输出结构、时间、模型及状态；只有显式传入 `--include-io`（或 `--fields ...io...`）并在确认权限与脱敏边界后，才可获取并核查工具入参和返回值。判断工具是否实际执行，应优先使用可用的工具事件、授权后的 trace `io` 或日志，并明确证据限制。
 
 本技能不自动发送对话、执行产品测试或写入禅道。任何测试执行、生产数据访问和外部写入均按用户授权及工作区规范进行。

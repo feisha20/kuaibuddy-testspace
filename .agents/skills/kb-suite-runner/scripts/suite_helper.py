@@ -32,12 +32,14 @@ BANNED_EXTERNAL_TOKENS = (
     "KB-SUITE-001.md",
     "docs/knowledge.md",
     "render_suite_report",
-    "K-008",
-    "K-009",
     ".runtime/",
     "AGENTS.md",
     "Agent 实测归纳",
     ".agents/skills/",
+)
+
+BANNED_EXTERNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("工作区知识条目编号", re.compile(r"(?<![A-Za-z0-9_])K-\d{3,}(?!\d)")),
 )
 
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -127,7 +129,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         task_id_label = "无（单次请求）"
     else:
         if not TASK_ID_RE.fullmatch(task_id):
-            print(f"[suite_helper] 参数错误：--task-id 格式非法（应如 TASK-001）：{task_id!r}", file=sys.stderr)
+            print(f"[suite_helper] 参数错误：--task-id 格式非法（应如 TASK-005）：{task_id!r}", file=sys.stderr)
             return 2
         tasks_dir = root / "tasks"
         definitions = [p for p in tasks_dir.glob(f"{task_id}-*.md") if p.is_file()] if tasks_dir.is_dir() else []
@@ -162,6 +164,16 @@ def cmd_init_run(args: argparse.Namespace) -> int:
     if not template_dir.is_dir():
         template_dir = DEFAULT_ROOT / ".agents" / "skills" / "kb-test-execution" / "assets"
 
+    git_commit, worktree_dirty = collect_git_info(root)
+    started_at = format_local_timestamp()
+    langfuse_env = "test" if args.env == "test" else "prd"
+    if worktree_dirty is True:
+        dirty_label = "有未提交改动（dirty）"
+    elif worktree_dirty is False:
+        dirty_label = "干净（clean）"
+    else:
+        dirty_label = "未知"
+
     for name in ("plan.md", "execution.md", "result.md"):
         src = template_dir / name
         if not src.is_file():
@@ -169,14 +181,22 @@ def cmd_init_run(args: argparse.Namespace) -> int:
             return 2
         content = src.read_text(encoding="utf-8")
         content = content.replace("{{TASK_ID}}", task_id_label).replace("{{RUN_ID}}", run_id)
+        if name == "plan.md":
+            content = (
+                content.replace("- 创建时间与时区：待填写", f"- 创建时间与时区：{started_at}")
+                .replace("- 工作区 Git Commit：待填写", f"- 工作区 Git Commit：{git_commit}")
+                .replace("- 工作树状态及使用的未提交资产：待填写", f"- 工作树状态及使用的未提交资产：{dirty_label}")
+            )
+        elif name == "result.md":
+            content = (
+                content.replace("- 开始／结束时间与时区：待填写", f"- 开始／结束时间与时区：{started_at} ／ 待填写")
+                .replace("- 工作区 Git Commit：待填写", f"- 工作区 Git Commit：{git_commit}")
+                .replace("- 工作树状态及使用的未提交资产：待填写", f"- 工作树状态及使用的未提交资产：{dirty_label}")
+            )
         (run_dir / name).write_text(content, encoding="utf-8")
 
     for sub in ("logs", "screenshots", "artifacts"):
         (run_dir / sub).mkdir()
-
-    git_commit, worktree_dirty = collect_git_info(root)
-    started_at = format_local_timestamp()
-    langfuse_env = "test" if args.env == "test" else "prd"
 
     report_data_rel: str | None = None
     if args.init_report_json:
@@ -254,6 +274,12 @@ def run_quality_gates(doc: dict, source_label: str, render_mod, catalog: dict | 
                 if token in section_text:
                     errors.append(
                         f"[外发脱敏][{source_label}] {section_key} 禁止包含工作区内部引用 {token!r}"
+                    )
+            for label, pattern in BANNED_EXTERNAL_PATTERNS:
+                matched = pattern.search(section_text)
+                if matched:
+                    errors.append(
+                        f"[外发脱敏][{source_label}] {section_key} 禁止包含{label} {matched.group(0)!r}"
                     )
 
     full_text = json.dumps(doc, ensure_ascii=False)
@@ -405,7 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init-run", help="按 AGENTS.md 规范创建独立 Run 目录与报告初始骨架")
     p_init.add_argument("--summary", required=True, help="任务/请求中文概要（1-40字，含中文，仅中英文数字连字符）")
     p_init.add_argument("--run-summary", help="本次 Run 中文概要（默认复用 --summary）")
-    p_init.add_argument("--task-id", help="复用长期任务编号（如 TASK-001）；未传则为单次请求")
+    p_init.add_argument("--task-id", help="复用长期任务编号（如 TASK-005）；未传则为单次请求")
     p_init.add_argument("--env", default="preprod", choices=sorted(VALID_ENVS), help="目标环境（默认 preprod）")
     p_init.add_argument("--init-report-json", action="store_true", help="同时生成 artifacts/report-data.json 初始骨架")
     p_init.add_argument("--root", help="工作区根目录覆盖（用于隔离测试）")

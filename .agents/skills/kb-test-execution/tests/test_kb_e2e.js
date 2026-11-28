@@ -4,7 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { chat, requireApiSuccess, resolveConfig } = require('../scripts/kb_e2e.js');
+const {
+  apiRequest,
+  chat,
+  readTokenCache,
+  requireApiSuccess,
+  resolveConfig,
+  resolveTokenCachePath,
+  writeTokenCache,
+} = require('../scripts/kb_e2e.js');
 
 test('辅助接口返回业务错误时不当作成功，也不输出服务正文', () => {
   assert.throws(() => requireApiSuccess({ code: 9001, msg: '可能含敏感数据' }, '查询 Agent 列表'),
@@ -91,4 +99,110 @@ test('直接配置保留独立账号调用方式，拒绝不完整或无效的�
     'https://override.example.invalid');
   assert.throws(() => resolveConfig({}, { ...env, KB_PASSWORD: '' }), /未明确配置目标环境/);
   assert.throws(() => resolveConfig({}, { ...env, KB_URL: 'file:///tmp' }), /须使用 HTTP 或 HTTPS/);
+});
+
+test('多环境与多账号令牌隔离写入0600，互不覆盖且支持旧缓存迁移校验', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-token-iso-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tokenDir = path.join(dir, 'cache');
+
+  const envTest = path.join(dir, '.env.test');
+  const envPreprod = path.join(dir, '.env.preprod');
+  const envPreprod2 = path.join(dir, '.env.preprod');
+  fs.writeFileSync(envTest, 'url=https://test.example.invalid\ncompanyid=100\nusrname=alice\npassword=p1\n');
+  fs.writeFileSync(envPreprod, 'url=https://preprod.example.invalid\ncompanyid=200\nusrname=bob\npassword=p2\n');
+
+  const cfgTest = resolveConfig({}, { KB_ENV_FILE: envTest, KB_TOKEN_DIR: tokenDir });
+  const cfgPreprod = resolveConfig({}, { KB_ENV_FILE: envPreprod, KB_TOKEN_DIR: tokenDir });
+  const cfgOtherUser = resolveConfig({}, {
+    KB_URL: 'https://preprod.example.invalid',
+    KB_COMPANY_ID: '200',
+    KB_USERNAME: 'carol',
+    KB_PASSWORD: 'p3',
+    KB_TOKEN_DIR: tokenDir,
+  });
+
+  assert.notEqual(cfgTest.tokenFile, cfgPreprod.tokenFile);
+  assert.notEqual(cfgPreprod.tokenFile, cfgOtherUser.tokenFile);
+  assert.match(path.basename(cfgTest.tokenFile), /^token-test-[0-9a-f]{12}\.json$/);
+  assert.match(path.basename(cfgPreprod.tokenFile), /^token-preprod-[0-9a-f]{12}\.json$/);
+
+  const tokTest = {
+    accessToken: 'tok-test',
+    expiresAt: Date.now() + 3600_000,
+    baseUrl: cfgTest.baseUrl,
+    companyId: cfgTest.companyId,
+    username: cfgTest.username,
+  };
+  const tokPreprod = {
+    accessToken: 'tok-preprod',
+    expiresAt: Date.now() + 3600_000,
+    baseUrl: cfgPreprod.baseUrl,
+    companyId: cfgPreprod.companyId,
+    username: cfgPreprod.username,
+  };
+
+  writeTokenCache(cfgTest, tokTest);
+  writeTokenCache(cfgPreprod, tokPreprod);
+
+  const statMode = fs.statSync(cfgTest.tokenFile).mode & 0o777;
+  assert.equal(statMode, 0o600);
+  assert.equal(readTokenCache(cfgTest, { legacyFallback: false }).accessToken, 'tok-test');
+  assert.equal(readTokenCache(cfgPreprod, { legacyFallback: false }).accessToken, 'tok-preprod');
+  assert.equal(readTokenCache(cfgOtherUser, { legacyFallback: false }), null);
+
+  // 显式 --token-file 覆盖默认隔离路径
+  const customFile = path.join(dir, 'custom.json');
+  const cfgCustom = resolveConfig({ 'token-file': customFile }, { KB_ENV_FILE: envPreprod2 });
+  assert.equal(cfgCustom.tokenFile, path.resolve(customFile));
+  assert.equal(resolveTokenCachePath(cfgTest, { tokenFile: customFile }), path.resolve(customFile));
+
+  // 旧版单文件缓存：身份匹配时自动迁移至隔离路径，不匹配时拒绝复用
+  const legacyFile = path.join(dir, 'legacy-token.json');
+  const migratedTarget = path.join(dir, 'migrated-preprod.json');
+  fs.writeFileSync(legacyFile, JSON.stringify(tokPreprod));
+  const cfgNoExplicit = { ...cfgPreprod, tokenFile: migratedTarget, tokenFileExplicit: false };
+  const migrated = readTokenCache(cfgNoExplicit, { legacyFallback: true, legacyFile });
+  assert.equal(migrated && migrated.accessToken, 'tok-preprod');
+  assert.ok(fs.existsSync(migratedTarget));
+  assert.equal(
+    readTokenCache({ ...cfgTest, tokenFile: path.join(dir, 'no-hit.json'), tokenFileExplicit: false }, { legacyFallback: true, legacyFile }),
+    null,
+  );
+});
+
+test('apiRequest 拒绝非法方法或站外路径并正常透传站内 Bearer 请求', async () => {
+  const cfg = { baseUrl: 'https://preprod.example.invalid', ua: 'test-ua' };
+  const token = { accessToken: 'fake-jwt-token' };
+
+  await assert.rejects(() => apiRequest(cfg, token, { method: 'TRACE', apiPath: '/api/v1/ok' }), /不支持的 HTTP 方法/);
+  await assert.rejects(() => apiRequest(cfg, token, { method: 'GET', apiPath: 'https://evil.invalid/steal' }), /站内相对路径/);
+  await assert.rejects(() => apiRequest(cfg, token, { method: 'GET', apiPath: '//evil.invalid/steal' }), /站内相对路径/);
+
+  const original = global.fetch;
+  let captured = null;
+  global.fetch = async (url, init) => {
+    captured = { url, init };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ code: 8, data: { balance: 100 } }),
+    };
+  };
+  try {
+    const res = await apiRequest(cfg, token, {
+      method: 'post',
+      apiPath: '/web/agent/api/v1/points/account',
+      body: { page: 1 },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.code, 8);
+    assert.equal(captured.url, 'https://preprod.example.invalid/web/agent/api/v1/points/account');
+    assert.equal(captured.init.method, 'POST');
+    assert.equal(captured.init.headers.Authorization, 'Bearer fake-jwt-token');
+    assert.equal(captured.init.body, '{"page":1}');
+  } finally {
+    global.fetch = original;
+  }
 });

@@ -22,8 +22,8 @@
 
 1. 阅读 AGENTS.md 和 docs/project.md，补齐本次任务需要的正式需求、环境与权限。
 2. 检索任务和已有测试资产。已有目标复用原任务；没有合适任务时直接记录本地请求并创建 Run，无需先创建任务文件或分配 TASK_ID。
-3. 选用项目技能；任务设计与测试执行分开进行。当前 [TASK-001](tasks/TASK-001-基础对话回归.md) 是对话回归任务，关联用例尚待正式规则补齐，不能直接当作已验证用例执行。
-4. 明确执行范围后，让 Agent 新建唯一 Run，填入三个运行模板并记录真实动作。
+3. 选用项目技能；任务设计与测试执行分开进行。核心能力跨环境回归统一复用 [TASK-005](tasks/TASK-005-核心能力跨环境回归.md) 与 [KB-SUITE-001](tests/cases/KB-SUITE-001.md)（原 [TASK-001](tasks/TASK-001-基础对话回归.md) 已归档保留编号）。
+4. 明确执行范围后，让 Agent 按轻重分轨（L1 快查进 `.runtime/scratch/`；L2/L3 优先用 `suite_helper.py init-run` 新建唯一 Run）记录真实动作。
 5. 核对 result.md；有可复用成果时，经工程师确认后更新长期资产，通过 Git 人工评审。
 
 ## 知识如何持续积累
@@ -39,11 +39,23 @@ Agent 在相关任务开始前检索已有资料，探索结束后对照现有�
 
 可向 Agent 发送：
 
-> 请依据 AGENTS.md 执行 tasks/TASK-001-基础对话回归.md。先检索相关资料和资产，核实前置条件；创建独立 Run 并记录计划、实际动作、结果及证据。缺失依据的场景标记阻塞，不启动浏览器。可沉淀的成果先提出建议。
+> 请依据 AGENTS.md 执行 tasks/TASK-005-核心能力跨环境回归.md。先检索相关资料和资产，核实前置条件；创建独立 Run 并记录计划、实际动作、结果及证据。缺失依据的场景标记阻塞，不启动浏览器。可沉淀的成果先提出建议。
 
-## 手工创建运行目录
+## 创建运行目录（推荐脚手架 / 手工方式）
 
-收到任务后，Agent 会先总结中文概要，再创建目录。例如：
+优先使用 [suite_helper.py](.agents/skills/kb-suite-runner/scripts/suite_helper.py) 一键初始化（自动预填时间、Git Commit、工作树状态及可选 `report-data.json` 骨架）：
+
+```bash
+# 复用长期任务（如 TASK-005）
+python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
+  --task-id TASK-005 --summary 核心能力跨环境回归 --run-summary 预生产全量回归 --env preprod --init-report-json
+
+# 单次请求（不带 --task-id）
+python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
+  --summary 生产环境昨日异常对话分析 --run-summary 无回复场景排查 --env prod
+```
+
+目录组织约定如下：
 
 ```text
 # 没有长期任务定义的单次请求
@@ -51,8 +63,8 @@ Agent 在相关任务开始前检索已有资料，探索结束后对照现有�
 └── 20261103T010000Z-无回复场景排查-a1b2c3/
 
 # 复用已有长期任务
-.runtime/tasks/TASK-001-基础对话回归/
-└── 20261102T140000Z-多轮追问上下文验证-a1b2c3/
+.runtime/tasks/TASK-005-核心能力跨环境回归/
+└── 20261128T010000Z-预生产全量回归-a1b2c3/
     ├── plan.md
     ├── execution.md
     ├── result.md
@@ -61,9 +73,9 @@ Agent 在相关任务开始前检索已有资料，探索结束后对照现有�
     └── artifacts/
 ```
 
-两类 Run 均保存上述三个记录文件和三个子目录。任务概要说明长期目标，本次概要说明这一轮的具体范围；两者一致时可使用相同概要。命名、历史目录兼容和敏感信息边界以 [AGENTS.md](AGENTS.md#任务与执行) 为准。长期任务文件使用“编号＋中文概要”，例如 `tasks/TASK-004-生产环境指定周期对话质量分析.md`；TASK_ID 仍为 `TASK-004`，不包含概要。单次请求不分配任务编号，模板的 Task ID 填“无（单次请求）”。
+两类 Run 均保存上述三个记录文件和三个子目录。任务概要说明长期目标，本次概要说明这一轮的具体范围；两者一致时可使用相同概要。命名、历史目录兼容和敏感信息边界以 [AGENTS.md](AGENTS.md#任务与执行) 为准。长期任务文件使用“编号＋中文概要”，例如 `tasks/TASK-005-核心能力跨环境回归.md`；TASK_ID 仍为 `TASK-005`，不包含概要。单次请求不分配任务编号，模板的 Task ID 填“无（单次请求）”。
 
-在仓库根目录使用 macOS 的 `python3`，无需安装依赖。示例只创建本地目录和模板，不连接环境、不执行业务测试。默认 `task_id = None` 表示单次请求；复用长期任务时改为已存在的任务编号，并填写 Agent 根据任务内容总结的中文概要。
+如需不依赖技能脚手架手工创建，也可在仓库根目录使用 macOS 的 `python3`（无需安装第三方依赖）。默认 `task_id = None` 表示单次请求；复用长期任务时改为已存在的任务编号，并填写 Agent 根据任务内容总结的中文概要。
 
 ```bash
 python3 - <<'PY'
@@ -72,7 +84,7 @@ from pathlib import Path
 import re
 import secrets
 
-task_id = None  # 单次请求不分配编号；复用长期任务时填写如 "TASK-001"
+task_id = None  # 单次请求不分配编号；复用长期任务时填写如 "TASK-005"
 task_summary = "生产环境昨日异常对话分析"
 run_summary = "无回复场景排查"
 for summary in (task_summary, run_summary):

@@ -259,7 +259,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 - **测试目标**：验证个人 MCP 连接器从安全准入校验（SSRF 环回 IP / URL 查询参数凭据拦截）、远端工具发现、最小工具授权持久化（`SELECTED`）、对话内前缀挂载与正/负向工具调用（含跨轮 Prompt Cache 稳定性）、停用即时拦截到测试后物理删除自清理的完整闭环。
 - **前置条件与边界说明**：
   - **测试端点参数化**：默认使用无需外部个人鉴权的公网 MCP 服务 `MCP_TEST_URL=https://api.sondahub.com/mcp`（`STREAMABLE_HTTP`、`auth=NONE`）；若目标环境出站网络无法访问该地址，可替换为等价可达的无鉴权 HTTPS MCP 端点并在当次 Run 中注明。
-  - **登录态刷新**：执行前必须运行 `KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json` 刷新目标环境令牌缓存（`.runtime/cache/kuaibuddy-preprod/token.json`），避免跨环境复用旧环境缓存令牌；严禁将令牌写入日志、源码或报告。
+  - **登录态刷新**：执行前必须运行 `KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json` 刷新目标环境令牌缓存（`.runtime/cache/kuaibuddy/token-*.json`），避免跨环境复用旧环境缓存令牌；严禁将令牌写入日志、源码或报告。
   - **为何不纳入平台/专家级 MCP（`scope=1`）**：平台或专家级 MCP（如 `kicp`、`kst-mcp-online`）强绑定特定 `agent_id` 及租户 `Third-Token` 与外部业务数据，不适合零依赖跨环境基础回归。
   - **最小授权与防撞名**：临时连接器固定命名为 `kb-suite-case05-mcp`，保存时 `toolAuthorizationMode` 设为 `"SELECTED"` 且 `selectedTools` 仅勾选 `["add", "echo", "fail"]`（**不得**同时传 `excludedTools`，也不要传 `token` / `clientSecret` 否则触发 `8005`），并在提示词中显式指定 `#<CONNECTOR_ID>`，避免与账号下既有连接器冲突。
   - **强制自清理**：`Step 2 ~ Step 4` 必须在 `try ... finally` 中执行，无论中间成功或报错均执行 `Step 5` 按最新 `revision` 删除临时连接器。
@@ -275,7 +275,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>`、`<LF_ENV>`、`<MCP_TEST_URL>` 与 `<OUT_DIR>` 替换为实际值）：
   ```bash
-  # 1. 强制刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy-preprod/token.json，严禁打印令牌）
+  # 1. 强制刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy/token-*.json，严禁打印令牌）
   KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > "<OUT_DIR>/login.json"
 
   # 2. 推荐通过 Python 自动化脚本串联 Step 0 ~ Step 5（将 Step 2~4 纳入 try...finally 确保 Step 5 自清理）
@@ -380,7 +380,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 - **测试目标**：验证交互式运行态控制 4 项核心契约（SSE 断连不断执行与 `/run/observe` 全量重放续接、同会话并发 `4006` 拦截且不扰乱原 Run、`/run/cancel` 真实打断多步写任务不泄漏后台写入、取消后立即续问不锁死会话），并在同一组执行上完成积分账户余额、SSE `usage`、轮次消费汇总 `/points/consumptions`、逐笔流水 `/points/records` 与 Langfuse `LF_ENV` 调用轨迹的四方精确对账。
 - **前置条件与边界说明**：
   - **零外部依赖与余额要求**：全环境内置 `execute`、`write_file` 与运行控制／积分中心接口，仅要求目标测试账号积分余额 `> 10` 且当前无运维窗口拦截（`GET /service/agent/api/v1/agent/maintenance` 返回 `enabled: false`）。
-  - **网关前缀与响应字段**：运行控制统一走 `<BASE_URL>/service/agent/api/v1/agent/run*`（均为 `POST`，其中 `/observe` 与 `/cancel` 的 `threadId` 为 URL Query 参数），积分中心统一走 `<BASE_URL>/web/agent/api/v1/points/{account,consumptions,records}`（均为 `POST`，分页列表字段为 **`data.resultlist`**，业务成功码 `code = 8`）；令牌缓存 `.runtime/cache/kuaibuddy-preprod/token.json` 的 Bearer 字段名为 **`accessToken`**。
+  - **网关前缀与响应字段**：运行控制统一走 `<BASE_URL>/service/agent/api/v1/agent/run*`（均为 `POST`，其中 `/observe` 与 `/cancel` 的 `threadId` 为 URL Query 参数），积分中心统一走 `<BASE_URL>/web/agent/api/v1/points/{account,consumptions,records}`（均为 `POST`，分页列表字段为 **`data.resultlist`**，业务成功码 `code = 8`）；令牌缓存 `.runtime/cache/kuaibuddy/token-*.json` 的 Bearer 字段名为 **`accessToken`**。
   - **基线锁定与非破坏边界**：执行前先运行 `kb_e2e.js login --force --json` 刷新登录态，**拍完 Step 0 基线后全程不再重复登录**（防内部虚拟账号重置余额干扰前后差值）。本用例**不测**打空余额 `6001`（防破坏公共测试账号）及 `/points/claim`（每日一次不幂等），同时执行期间避免同一账号并发跑其他对话干扰前后差值。
   - **沙箱防泄漏守卫**：正常通过路径不会在沙箱生成 `case08_cancel_should_not_exist.txt`；自动化脚本需在 `finally` 中兜底检查，若发现意外泄漏则清理该测试文件并明确判失败。
   - **已实测校准的关键平台口径**：
@@ -399,7 +399,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>`、`<LF_ENV>` 与 `<OUT_DIR>` 替换为实际值）：
   ```bash
-  # 1. 刷新目标环境登录态（仅执行一次，Step 0 ~ Step 4 复用 .runtime/cache/kuaibuddy-preprod/token.json 中的 accessToken，严禁打印令牌）
+  # 1. 刷新目标环境登录态（仅执行一次，Step 0 ~ Step 4 复用 .runtime/cache/kuaibuddy/token-*.json 中的 accessToken，严禁打印令牌）
   KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > "<OUT_DIR>/login.json"
 
   # 2. 通过自动化 Python 脚本串联执行 Step 0 ~ Step 4（纳入 try...finally 兜底清理可能泄漏的 case08_cancel_should_not_exist.txt）：
@@ -443,7 +443,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>`、`<LF_ENV>` 与 `<OUT_DIR>` 替换为实际值）：
   ```bash
-  # 1. 刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy-preprod/token.json，严禁打印令牌）
+  # 1. 刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy/token-*.json，严禁打印令牌）
   KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > "<OUT_DIR>/login.json"
 
   # 2. 推荐通过 Python 自动化脚本串联 Step 0 ~ Step 4（纳入 try...finally 确保先启用后删除）
@@ -480,7 +480,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>`、`<LF_ENV>` 与 `<OUT_DIR>` 替换为实际值）：
   ```bash
-  # 1. 刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy-preprod/token.json，严禁打印令牌）
+  # 1. 刷新目标环境登录态（token 缓存在 .runtime/cache/kuaibuddy/token-*.json，严禁打印令牌）
   KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > "<OUT_DIR>/login.json"
 
   # 2. 通过 Python 自动化脚本串联 Step 1 ~ Step 3（纳入 try...finally 兜底删图与删后 404 校验）：

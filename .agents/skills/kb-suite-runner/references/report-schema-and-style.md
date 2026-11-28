@@ -110,7 +110,7 @@
 - `KB-SUITE-001.md`
 - `docs/knowledge.md`
 - `render_suite_report`
-- `K-008`、`K-009`
+- 任意知识条目编号（`K-\d{3,}`，如 `K-001`～`K-012`）
 - `.runtime/`
 - `AGENTS.md`
 - `Agent 实测归纳`

@@ -15,8 +15,8 @@ from langfuse_fetch import (LANGFUSE_CONFIG, api_get, fetch_v4_observations,
 # Windows 控制台默认 GBK，强制 UTF-8 避免中文/符号输出崩溃
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# 探测顺序：prd 优先，dev 复用 test 实例
-ENV_ORDER = ["prd", "test", "dev"]
+# 探测工具仅支持显式指定单个环境；保留说明注释供排查参考
+PRD_SHARED_NOTE = "⚠ [K-010] prd 为生产与预生产共用 Langfuse 观测组，不能仅凭命中 prd 判定归属；请按沙箱 URL、buddy_agent.agents.env、ELK 实例宿主与主模型四维核验。"
 
 
 def default_probe_window():
@@ -122,7 +122,7 @@ def main():
     if not opts.run_id and not opts.session_id:
         parser.error("需提供 --run-id 或 --session-id")
 
-    envs = ENV_ORDER if opts.env == "all" else [opts.env]
+    envs = [opts.env]
     hits = []
 
     if opts.run_id:
@@ -154,6 +154,8 @@ def main():
     mains = [t for t in r["traces"] if t["main"]]
     note = "（dev 复用 test 实例，二者同源）" if env == "dev" else ""
     print(f"结论：命中环境 = {env}{note}")
+    if env == "prd":
+        print(PRD_SHARED_NOTE)
     if opts.run_id:
         print(f"      runId     = {opts.run_id}")
     else:

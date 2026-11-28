@@ -4,7 +4,7 @@
 
 ## 1. 对话驱动与环境鉴权纪律
 
-- **刷新令牌与单次锁定**：每轮任务启动时执行 `KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json` 刷新 `.runtime/cache/kuaibuddy-preprod/token.json`（Bearer 字段为 **`accessToken`**），禁止跨环境复用旧缓存或在任何文本中打印令牌。
+- **刷新令牌与单次锁定**：每轮任务启动时执行 `KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json` 刷新对应环境的隔离令牌缓存（`.runtime/cache/kuaibuddy/token-<env>-<hash>.json`，可通过返回的 `tokenPath` 或 `kb_e2e.js token-path` 定位，Bearer 字段为 **`accessToken`**，也可直接调用 `kb_e2e.js api`），禁止跨环境混用或在任何文本中打印令牌。
 - **积分基线保护**：涉及账户积分前后差值对账的用例（如运行控制与积分对账验证），拍完初始 `/points/account` 基线后**全程不要再次登录**，并避免同账号同时并发执行其他对话。
 - **已知无害辅助接口失败（`K-004`）**：`kb_e2e.js agents` 在测试/预生产环境返回 `9001`（`SYSTEM_ERROR`）不代表对话引擎或个人技能不可用，可改用 `kb_e2e.js skills` 校验技能就绪状态。
 

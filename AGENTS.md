@@ -23,7 +23,11 @@
 - 收到测试任务时，Agent 先根据用户描述自动提炼中文概要，用“对象／模块 + 验证目标”表达具体内容（建议 8～24 字），直接用于新建任务目录，无需用户另行命名。例如“生产环境昨日异常对话分析”“预生产多轮对话回归”；不要只写 test、badcase、任务测试等泛称。概要不得包含账号、客户姓名、会话原文或其他敏感信息，路径字符只使用中文、英文字母、数字和连字符。
 - 复用长期任务时，运行根目录使用 .runtime/tasks/<TASK_ID>-<中文任务概要>/；创建前按 TASK_ID 检索已有目录，同一任务复用原目录，不因措辞变化重复创建。没有长期任务定义时，运行根目录使用 .runtime/requests/<中文请求概要>/，同名目录可复用，各次执行以独立 RUN_ID 区分。历史目录与引用保持原样，不自动重命名或迁移；后续沉淀任务时在新定义中概括通用流程，旧 Run 留在原处。
 - 每次正式测试在任务运行根目录下新建 <RUN_ID>/，RUN_ID 使用“UTC 时间戳-中文本次概要-随机后缀”，例如 20261102T130609Z-生产环境昨日异常对话分析-a1b2c3；创建时禁止覆盖。原有只有 TASK_ID 的任务目录同样适用新的 Run 命名方式。
-- 每个 Run 保存 plan.md、execution.md、result.md，以及 logs/、screenshots/、artifacts/。
+- 执行记录按工作复杂度分三级轨道管理（L1 / L2 / L3）：
+  - **L1 轻量只读快查**（单个 runId/traceId 定位、单条只读 SQL 核对且无外部写入）：直接写入 `.runtime/scratch/<YYYYMMDD>-<中文主题>/`，保留原始证据与精炼结论即可，不强制建 Run 目录或三件套，禁止留下空壳或半截 Run。
+  - **L2 标准排障／单次专项验证**（深度根因分析、多轮对话特性验证、含写入或需外发报告）：优先调用 `suite_helper.py init-run` 创建 `.runtime/requests/<中文请求概要>/<RUN_ID>/`，完整记录 `plan.md`、`execution.md`、`result.md` 及 `logs/`、`screenshots/`、`artifacts/`。
+  - **L3 周期／跨版本可复用任务**（如核心能力跨环境回归 `TASK-005`、指定周期对话质量分析 `TASK-004`）：复用 `.runtime/tasks/<TASK_ID>-<中文任务概要>/<RUN_ID>/`，便于按版本或周期连续追踪趋势。
+- L2 / L3 每个 Run 保存 plan.md、execution.md、result.md，以及 logs/、screenshots/、artifacts/。
 - 运行记录须标注环境、执行时间和时区、完整 Git 提交号、工作树是否有变更、用例、实际命令及证据。
 - 结果分别统计通过、失败、阻塞、未执行；未执行不能写成通过。事实、分析推断与缺失证据分别说明。
 - 无权威需求、明确环境或执行授权时，先整理缺口和可独立完成的设计工作，不凭猜测执行测试或判定业务正确性。
@@ -38,8 +42,9 @@
 ## 工具与安全边界
 - 个人禅道配置约定放在仓库根目录 .env，变量名参照 .env.example。只在相关任务需要时由本地进程加载，不将文件内容或变量值输出到对话、日志、报告或命令参数中。
 - .env 不会自动被工具读取。使用禅道前按 README.md 的加载约定将所需变量传给工具；不要仅因存在 .env 就认定已登录或连接验证通过。
-- KuaiBuddy 登录、会话回读及获授权测试使用项目内 .agents/skills/kb-test-execution/SKILL.md。测试、预生产、生产分别使用本机 .env.test、.env.preprod、.env.prod，调用时显式选择目标环境。令牌保存在 .runtime/ 中，凭据仅使用本工作区的配置。
+- KuaiBuddy 登录、会话回读及获授权测试使用项目内 .agents/skills/kb-test-execution/SKILL.md，核心回归使用 .agents/skills/kb-suite-runner/SKILL.md。测试、预生产、生产分别使用本机 .env.test、.env.preprod、.env.prod，调用时显式选择目标环境。令牌按环境与身份隔离保存在 .runtime/cache/kuaibuddy/ 中，凭据仅使用本工作区的配置。
 - 禅道使用项目内 .agents/skills/zentao-qa/SKILL.md 及其脚本。工具配置和防重账本使用固定的 .runtime/cache/zentao/ 路径，同一账号后续运行保留并复用；切换站点或账号须分开配置目录，不能混用旧 Token 或账本。
+- 项目内技能优先：涉及 KuaiBuddy 登录对话、核心回归、观测排障、只读查库与禅道协作时，优先使用仓库 `.agents/skills/` 下的项目内技能（`kb-test-execution`、`kb-suite-runner`、`kb-bug-analyse`、`kb-db-query`、`zentao-qa`），避免误调功能重叠的本机全局技能（如旧版单环境 `kuaibuddy-preprod`）。
 - zentao-qa 是用户要求从本机复制的项目内技能；其他全局技能按需调用，不自动复制，也不假设同事已安装。后续同步技能只更新通用文件，不复制个人配置、凭据或账本。
 - 环境地址、账号权限与工具可用性需按本次任务核实；不得从其他项目导入凭据或本机登录态。
 - 不在日志和示例命令中输出凭据；Runtime 被忽略不等于内容已安全。

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * KuaiBuddy 多环境 E2E 工具：登录 + 发起对话 + 回读会话。
+ * KuaiBuddy 多环境 E2E 工具：登录 + 发起对话 + 回读会话 + 站内接口调用。
  *
  * 纯 Node 内置模块实现（crypto + fetch），无第三方依赖。
  * 登录密码按前端同款算法加密（md5 + AES-256-GCM）。
  *
  * 子命令：
- *   login                     仅登录，打印账号信息（不含密码/令牌明文）
+ *   login                     仅登录，打印账号信息与令牌缓存路径（不含密码/令牌明文）
+ *   token-path                离线输出当前配置对应的隔离令牌缓存路径
+ *   api <METHOD> <PATH>       复用当前环境令牌调用站内 REST 接口
  *   ask "<问题>"              登录 + 发起一轮对话，打印最终回复
  *   ask --file prompt.txt     从文件读取问题
  *   ask --session <id>        在已有会话上继续对话（多轮）
@@ -24,6 +26,7 @@
  *
  * 通用参数：
  *   --url <地址>              仅在进程变量模式下覆盖环境地址
+ *   --token-file <路径>       显式指定令牌缓存路径（覆盖默认隔离路径）
  *   --timeout <秒>            单轮对话超时，默认 300
  *   --verbose                 打印 SSE 事件明细
  *   --json                    以 JSON 输出
@@ -36,9 +39,11 @@ const crypto = require('crypto');
 const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
 const WORKSPACE_ROOT = path.resolve(__dirname, '../../../..');
-// 保留原缓存路径，按站点、公司和账号匹配后复用。
-const CACHE_DIR = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy-preprod');
-const CACHE_FILE = path.join(CACHE_DIR, 'token.json');
+// 按环境与身份隔离保存令牌，避免多环境/多账号并发互相覆盖；保留旧路径只读兼容迁移。
+const DEFAULT_TOKEN_DIR = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy');
+const LEGACY_CACHE_FILE = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy-preprod', 'token.json');
+const BOOLEAN_FLAGS = new Set(['verbose', 'json', 'help', 'force']);
+const ALLOWED_API_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 /* ------------------------------------------------------------------ 工具函数 */
 
@@ -67,7 +72,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (key === 'verbose' || key === 'json' || key === 'help') {
+      if (BOOLEAN_FLAGS.has(key)) {
         flags[key] = true;
       } else {
         const next = argv[i + 1];
@@ -82,6 +87,33 @@ function parseArgs(argv) {
 }
 
 /* ------------------------------------------------------------ 配置与凭据 */
+
+function deriveEnvLabel(envFile, baseUrl) {
+  let raw = '';
+  if (envFile) {
+    const base = path.basename(String(envFile));
+    if (base.startsWith('.env.')) raw = base.slice(5);
+    else if (base === '.env') raw = 'default';
+    else raw = base.replace(/^\.+/, '');
+  } else if (baseUrl) {
+    try {
+      raw = new URL(baseUrl).hostname;
+    } catch {
+      raw = 'custom';
+    }
+  }
+  const cleaned = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return (cleaned || 'env').slice(0, 32);
+}
+
+function resolveTokenCachePath(cfg, { tokenDir, tokenFile } = {}) {
+  if (tokenFile) return path.resolve(String(tokenFile));
+  const dir = tokenDir ? path.resolve(String(tokenDir)) : DEFAULT_TOKEN_DIR;
+  const label = (cfg && cfg.envLabel) || deriveEnvLabel(cfg && cfg.envFile, cfg && cfg.baseUrl);
+  const identity = `${cfg.baseUrl}|${cfg.companyId}|${cfg.username}`;
+  const hash = crypto.createHash('sha256').update(identity, 'utf8').digest('hex').slice(0, 12);
+  return path.join(dir, `token-${label}-${hash}.json`);
+}
 
 /** 读取指定的环境配置文件，兼容按注释分块的旧配置。 */
 function parseEnvFile(file) {
@@ -111,7 +143,7 @@ function parseEnvFile(file) {
   return { blocks, flat };
 }
 
-function resolveConfig(flags, env = process.env) {
+function resolveConfig(flags = {}, env = process.env) {
   const envFile = env.KB_ENV_FILE;
   let rawUrl = flags.url || env.KB_URL;
   let companyId = env.KB_COMPANY_ID;
@@ -152,8 +184,27 @@ function resolveConfig(flags, env = process.env) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('环境地址须使用 HTTP 或 HTTPS，且不能包含账号或密码');
   }
+  const explicitTokenFile = flags['token-file'] && flags['token-file'] !== true
+    ? flags['token-file']
+    : env.KB_TOKEN_FILE;
+  const explicitTokenDir = env.KB_TOKEN_DIR;
+  const tokenFileExplicit = Boolean(explicitTokenFile || explicitTokenDir);
+  const envLabel = deriveEnvLabel(envFile, url.origin);
+  const tokenFile = resolveTokenCachePath(
+    { baseUrl: url.origin, companyId, username, envLabel },
+    { tokenDir: explicitTokenDir, tokenFile: explicitTokenFile },
+  );
   // 配置可能使用前端页面地址，API 请求只使用站点 origin。
-  return { baseUrl: url.origin, companyId, username, password, ua: env.KB_UA || DEFAULT_UA };
+  return {
+    baseUrl: url.origin,
+    companyId,
+    username,
+    password,
+    ua: env.KB_UA || DEFAULT_UA,
+    envLabel,
+    tokenFile,
+    tokenFileExplicit,
+  };
 }
 
 /* ---------------------------------------------------- 登录密码加密（同前端） */
@@ -261,28 +312,83 @@ async function login(cfg, { force = false } = {}) {
     companyId: cfg.companyId,
     username: cfg.username,
   };
-  writeTokenCache(token);
+  writeTokenCache(cfg, token);
   return token;
 }
 
-function readTokenCache(cfg) {
+function isValidCachedToken(cached, cfg) {
+  if (!cached || typeof cached !== 'object') return false;
+  if (cached.baseUrl !== cfg.baseUrl || cached.companyId !== cfg.companyId || cached.username !== cfg.username) {
+    return false;
+  }
+  if (!cached.accessToken || !(Number(cached.expiresAt) >= Date.now() + 60_000)) return false;
+  return true;
+}
+
+function readTokenCache(cfg, { legacyFallback = true, legacyFile = LEGACY_CACHE_FILE } = {}) {
+  const cacheFile = cfg.tokenFile || resolveTokenCachePath(cfg);
   try {
-    const cached = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-    if (cached.baseUrl !== cfg.baseUrl || cached.companyId !== cfg.companyId || cached.username !== cfg.username) return null;
-    if (!cached.accessToken || cached.expiresAt < Date.now() + 60_000) return null;
-    return cached;
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (isValidCachedToken(cached, cfg)) return cached;
   } catch {
-    return null;
+    /* 缓存不存在或不可读 */
+  }
+  if (legacyFallback && !cfg.tokenFileExplicit && legacyFile && cacheFile !== legacyFile) {
+    try {
+      const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+      if (isValidCachedToken(legacy, cfg)) {
+        writeTokenCache(cfg, legacy);
+        return legacy;
+      }
+    } catch {
+      /* 无匹配历史缓存 */
+    }
+  }
+  return null;
+}
+
+function writeTokenCache(cfg, token) {
+  const cacheFile = (cfg && cfg.tokenFile) || resolveTokenCachePath(cfg);
+  const dir = path.dirname(cacheFile);
+  const tmpFile = `${cacheFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(tmpFile, JSON.stringify(token, null, 2), { mode: 0o600 });
+    fs.chmodSync(tmpFile, 0o600);
+    fs.renameSync(tmpFile, cacheFile);
+  } catch {
+    try { fs.rmSync(tmpFile, { force: true }); } catch {}
+    /* 缓存失败不影响使用 */
   }
 }
 
-function writeTokenCache(token) {
-  try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(token, null, 2), { mode: 0o600 });
-  } catch {
-    /* 缓存失败不影响使用 */
+async function apiRequest(cfg, token, { method, apiPath, body } = {}) {
+  const upper = String(method || '').toUpperCase();
+  if (!ALLOWED_API_METHODS.has(upper)) {
+    throw new Error(`不支持的 HTTP 方法：${method}（仅支持 GET/POST/PUT/PATCH/DELETE）`);
   }
+  if (typeof apiPath !== 'string' || !apiPath.startsWith('/') || apiPath.startsWith('//')) {
+    throw new Error('接口路径必须是以单斜杠 / 开头的站内相对路径，禁止向外部 URL 发送令牌');
+  }
+  const headers = {
+    Accept: 'application/json, text/plain, */*',
+    Authorization: `Bearer ${token.accessToken}`,
+    'User-Agent': cfg.ua,
+  };
+  const init = { method: upper, headers };
+  if (body !== undefined && upper !== 'GET') {
+    headers['Content-Type'] = 'application/json';
+    init.body = typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  const res = await fetch(`${cfg.baseUrl}${apiPath}`, init);
+  const text = await res.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { raw: text.slice(0, 2000) };
+  }
+  return { ok: res.ok, status: res.status, data };
 }
 
 async function apiPostJson(cfg, token, urlPath, payload) {
@@ -438,6 +544,7 @@ async function cmdLogin(cfg, flags) {
     roleName: token.userInfo && token.userInfo.roleName,
     userId: token.userInfo && token.userInfo.userId,
     expiresAt: new Date(token.expiresAt).toISOString(),
+    tokenPath: cfg.tokenFile,
   };
   console.log(flags.json ? JSON.stringify(out, null, 2) : formatLogin(out));
   return out;
@@ -450,7 +557,59 @@ function formatLogin(o) {
     `公司 ID：${o.companyId}`,
     o.roleName ? `角色：${o.roleName}` : null,
     `令牌有效期至：${o.expiresAt}`,
+    o.tokenPath ? `令牌缓存：${o.tokenPath}` : null,
   ].filter(Boolean).join('\n');
+}
+
+async function cmdTokenPath(cfg, flags) {
+  const out = {
+    ok: true,
+    baseUrl: cfg.baseUrl,
+    companyId: cfg.companyId,
+    username: cfg.username,
+    envLabel: cfg.envLabel,
+    tokenPath: cfg.tokenFile,
+  };
+  console.log(flags.json ? JSON.stringify(out, null, 2) : cfg.tokenFile);
+  return out;
+}
+
+async function cmdApi(cfg, flags, positional) {
+  const method = positional[0];
+  const apiPath = positional[1];
+  if (!method || !apiPath) {
+    die('用法：api <METHOD> <PATH> [--data <JSON> | --data-file <文件>] [--json]');
+  }
+  const upper = String(method).toUpperCase();
+  if (!ALLOWED_API_METHODS.has(upper)) {
+    die(`不支持的 HTTP 方法：${method}（仅支持 GET/POST/PUT/PATCH/DELETE）`);
+  }
+  if (!apiPath.startsWith('/') || apiPath.startsWith('//')) {
+    die('接口路径必须是以单斜杠 / 开头的站内相对路径，禁止向外部 URL 发送令牌');
+  }
+  let body;
+  if (flags['data-file']) {
+    const raw = fs.readFileSync(flags['data-file'], 'utf8');
+    try { body = JSON.parse(raw); } catch (e) { die(`--data-file 不是合法 JSON：${e.message}`); }
+  } else if (flags.data !== undefined && flags.data !== true) {
+    try { body = JSON.parse(flags.data); } catch (e) { die(`--data 不是合法 JSON：${e.message}`); }
+  }
+
+  const token = await login(cfg);
+  const result = await apiRequest(cfg, token, { method: upper, apiPath, body });
+  if (flags.json) {
+    console.log(JSON.stringify({
+      ok: result.ok,
+      status: result.status,
+      method: upper,
+      path: apiPath,
+      data: result.data,
+    }, null, 2));
+  } else {
+    console.log(JSON.stringify(result.data, null, 2));
+  }
+  if (!result.ok) process.exitCode = 2;
+  return result;
 }
 
 async function cmdAsk(cfg, flags, positional) {
@@ -657,7 +816,10 @@ async function cmdSkills(cfg, flags) {
 
 const USAGE = `用法：kb_e2e.js <子命令> [参数]
 
-  login [--force]                    登录并打印账号信息
+  login [--force]                    登录并打印账号信息及令牌缓存路径
+  token-path                         离线输出当前环境对应的隔离令牌缓存路径
+  api <METHOD> <PATH>                复用当前环境令牌调用站内 REST 接口
+      [--data <JSON> | --data-file <文件>]
   ask "<问题>"                       登录 + 发起对话
   ask --file <文件>                  从文件读取问题
   ask --session <sessionId>          在已有会话上继续对话
@@ -674,7 +836,7 @@ const USAGE = `用法：kb_e2e.js <子命令> [参数]
 
 配置：KB_ENV_FILE 选择 .env.test、.env.preprod 或 .env.prod
 也可完整提供 KB_URL、KB_COMPANY_ID、KB_USERNAME、KB_PASSWORD，进程变量模式支持 --url <地址>
-通用：--timeout <秒> --verbose --json
+通用：--token-file <路径> --timeout <秒> --verbose --json
 `;
 
 async function main() {
@@ -685,6 +847,8 @@ async function main() {
   const cfg = resolveConfig(flags);
   switch (cmd) {
     case 'login': return cmdLogin(cfg, flags);
+    case 'token-path': return cmdTokenPath(cfg, flags);
+    case 'api': return cmdApi(cfg, flags, positional);
     case 'ask': return cmdAsk(cfg, flags, positional);
     case 'batch': return cmdBatch(cfg, flags, positional);
     case 'sessions': return cmdSessions(cfg, flags);
@@ -704,4 +868,13 @@ if (require.main === module) {
   });
 }
 
-module.exports = { chat, requireApiSuccess, resolveConfig };
+module.exports = {
+  apiRequest,
+  chat,
+  deriveEnvLabel,
+  readTokenCache,
+  requireApiSuccess,
+  resolveConfig,
+  resolveTokenCachePath,
+  writeTokenCache,
+};
