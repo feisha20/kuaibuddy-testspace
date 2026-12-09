@@ -151,6 +151,6 @@ Run ID 使用 UTC，记录展示时间须写明时区。初始化已建立 `.run
 
 ## 当前工作区资产概览
 
-已提供规范与文档（[AGENTS.md](AGENTS.md)、[项目说明](docs/project.md)、[系统架构说明](docs/architecture.md)、[业务错误码全量映射](docs/biz-codes.md)、[模型分组路由与积分计费说明](docs/模型分组路由与积分计费说明.md)、已确认经验 `K-001`～`K-012` 见 [knowledge.md](docs/knowledge.md)）、6 个项目内技能（`kb-test-design`、`kb-test-execution`、`kb-suite-runner`（含参数化引擎 [run_suite.py](.agents/skills/kb-suite-runner/scripts/run_suite.py)）、`kb-bug-analyse`、`kb-db-query`（含常用只读 SQL 速查表）、`zentao-qa`）、用例资产地图 [tests/cases/README.md](tests/cases/README.md)、只读检查器 [workspace_lint.py](tests/scripts/workspace_lint.py)、跨环境核心回归测试集 [KB-SUITE-001.md](tests/cases/KB-SUITE-001.md) 及全栈离线单元测试。
+已提供规范与文档（[AGENTS.md](AGENTS.md)、[项目说明](docs/project.md)、[系统架构说明](docs/architecture.md)、[业务错误码全量映射](docs/biz-codes.md)、[模型分组路由与积分计费说明](docs/模型分组路由与积分计费说明.md)、已确认经验 `K-001`～`K-015` 见 [knowledge.md](docs/knowledge.md)）、6 个项目内技能（`kb-test-design`、`kb-test-execution`、`kb-suite-runner`（含参数化引擎 [run_suite.py](.agents/skills/kb-suite-runner/scripts/run_suite.py)）、`kb-bug-analyse`、`kb-db-query`（含常用只读 SQL 速查表）、`zentao-qa`）、用例资产地图 [tests/cases/README.md](tests/cases/README.md)、只读检查器 [workspace_lint.py](tests/scripts/workspace_lint.py)、跨环境核心回归测试集 [KB-SUITE-001.md](tests/cases/KB-SUITE-001.md) 及全栈离线单元测试。
 
 正式产品需求、团队负责人与受控证据归档约定见 [docs/project.md](docs/project.md)（待持续补充）；本工作区不包含 CI/CD、集中平台、自动调度或 Docker 构建。

@@ -33,7 +33,7 @@ description: 通过 DBX MCP 只读查询指定环境的 KuaiBuddy 业务数据�
 
 ## 常用只读 SQL 速查表
 
-日常排查可先复用 [常用只读排查 SQL 速查表](references/common-queries.md)（覆盖单次 Run 用量与冻结 `pricing_basis`、用户对话缓存命中率、`DEDUCT`/`CONSUME` 流水对账、受管模型路由配置脱敏查询与共享库专家归属核对）；其中涉及未收录表或额外字段时，仍须先调用 `dbx_describe_table` 确认结构。
+日常排查可先复用 [常用只读排查 SQL 速查表](references/common-queries.md)（覆盖单次 Run 用量与冻结 `pricing_basis`、用户对话缓存命中率、`DEDUCT`/`CONSUME` 流水对账、受管模型路由配置脱敏查询、共享库专家归属核对、单次 Run/会话排障一跳定界、定时任务失败与线上 Skill 脚本核查）；其中涉及未收录表或额外字段时，仍须先调用 `dbx_describe_table` 确认结构。
 
 ## 查询步骤
 

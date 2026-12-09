@@ -257,6 +257,90 @@ class ElkAndProbeTests(unittest.TestCase):
             self.assertEqual(j_doc["hosts"], ["job-node-1"])
             self.assertEqual(j_doc["index"], "kb_service_job-*")
 
+    def test_elk_multi_level_host_and_logback_logger_abbreviation(self) -> None:
+        self.assertEqual(elk_search.expand_logger_patterns("io.agentscope"), ["io.agentscope*", "i.a.*"])
+        self.assertEqual(
+            elk_search.expand_logger_patterns("cn.kst.kuaibuddy.agent.config.tracing.RunDiagnostics"),
+            ["cn.kst.kuaibuddy.agent.config.tracing.RunDiagnostics*", "c.k.k.a.c.t.*RunDiagnostics*"],
+        )
+        q = elk_search.build_query(
+            None,
+            "and",
+            None,
+            None,
+            logger="io.agentscope",
+            level="WARN,ERROR",
+            host="node-a,node-b",
+        )
+        must = q["bool"]["must"]
+        self.assertIn(
+            {"bool": {"should": [{"wildcard": {"logger.keyword": "io.agentscope*"}}, {"wildcard": {"logger.keyword": "i.a.*"}}], "minimum_should_match": 1}},
+            must,
+        )
+        self.assertIn(
+            {"bool": {"should": [{"match_phrase": {"loglevel": "WARN"}}, {"match_phrase": {"loglevel": "ERROR"}}], "minimum_should_match": 1}},
+            must,
+        )
+        self.assertIn(
+            {"bool": {"should": [{"match_phrase": {"host.name": "node-a"}}, {"match_phrase": {"host.name": "node-b"}}], "minimum_should_match": 1}},
+            must,
+        )
+
+    def test_elk_tag_output_and_stacktrace_summary(self) -> None:
+        noisy_stack = (
+            "[RunLifecycle] run 失败，threadId: t1, runId: r1\n"
+            "java.lang.IllegalStateException: 模型连续返回空响应\n"
+            "\tat io.agentscope.core.tracing.TracerRegistry$1.onComplete(TracerRegistry.java:120)\n"
+            "\tat io.agentscope.core.tracing.telemetry.TelemetryTracer.runWithContext(TelemetryTracer.java:233)\n"
+            "\tat cn.kst.kuaibuddy.agent.middleware.ModelOutputMiddleware.lambda$retryEmptyReasoning$1(ModelOutputMiddleware.java:69)"
+        )
+        hits = [
+            {
+                "_source": {
+                    "@timestamp": "2026-12-01T09:46:02.740Z",
+                    "host": {"name": "tkf-kuaibuddy-w001"},
+                    "loglevel": "ERROR",
+                    "logger": "c.k.k.agent.service.run.RunLifecycle",
+                    "message": noisy_stack,
+                }
+            }
+        ]
+        summary = elk_search.summarize_diagnostic_hits(hits, limit=5)
+        self.assertEqual(len(summary), 1)
+        self.assertIn("[ERROR]", summary[0])
+        self.assertIn("ModelOutputMiddleware.java:69", summary[0])
+        self.assertNotIn("TracerRegistry", summary[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(elk_search.ES_CONFIG, {"prd": FAKE_ES_CFG}):
+                with mock.patch.object(elk_search, "fetch_logs", return_value=(hits, 1)):
+                    out_buf = io.StringIO()
+                    argv = [
+                        "elk_search.py",
+                        "--env", "prd",
+                        "--host", "tkf-kuaibuddy-w001",
+                        "--level", "WARN,ERROR",
+                        "--tag", "warn",
+                        "--format", "json",
+                        "--output-dir", tmp,
+                    ]
+                    with mock.patch.object(sys, "argv", argv):
+                        with contextlib.redirect_stdout(out_buf):
+                            rc = elk_search.main()
+                    self.assertEqual(rc, 0)
+                    self.assertTrue((Path(tmp) / "elk_warn.md").exists())
+                    j_doc = json.loads((Path(tmp) / "elk_warn.json").read_text(encoding="utf-8"))
+                    self.assertEqual(j_doc["tag"], "warn")
+                    self.assertEqual(j_doc["host"], "tkf-kuaibuddy-w001")
+                    self.assertIn("ModelOutputMiddleware.java:69", out_buf.getvalue())
+
+                    bad_argv = ["elk_search.py", "--env", "prd", "--tag", "../bad", "--output-dir", tmp]
+                    with mock.patch.object(sys, "argv", bad_argv):
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            with self.assertRaises(SystemExit) as ctx:
+                                elk_search.main()
+                            self.assertEqual(ctx.exception.code, 2)
+
     def test_runid_probe_prd_prints_k010_reminder(self) -> None:
         hit_result = {
             "reachable": True,

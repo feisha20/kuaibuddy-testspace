@@ -283,6 +283,28 @@ def evaluate_case02(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     }
 
 
+def _build_case02_pad_prompt(batch_no: int) -> str:
+    """构造第 batch_no 批非同构中文+JSON 仿真业务日志填充提示词，防止模型通过 diff 跳过 read_file。"""
+    return (
+        f'请用 execute 工具执行 python3 -c "'
+        f'import json, hashlib; '
+        f"ch=['官网网页','微信小程序','抖音私信','企业微信','小红书','美团开店宝']; "
+        f"it=['售后退货进度','物流拦截核实','部分退款赔付','发票补开申请','保修换新咨询','差价补偿核对']; "
+        f"ct=['厦门','杭州','成都','武汉','苏州','青岛','南京','长沙']; "
+        f"tpl=['访客第{{i}}次咨询订单物流拦截，仓库核实尚未出库已加急','客户反馈商品外包装破损，申请部分赔付并核对凭证','访客催促退货退款审核进度，已同步财务复核流水','客户咨询电子发票抬头变更与重开时效','访客核对换货寄回单号，系统显示已签收待质检','客户申请价保差额退还，已校验活动时间窗口']; "
+        f"rows=[json.dumps({{'batch':{batch_no},'seq':i,'ts':f'2026-11-{{10+({batch_no}+i)%18:02d}}T{{(8+i)%24:02d}}:{{(i*7+{batch_no}*13)%60:02d}}:00',"
+        f"'custId':f'C-{batch_no}-{{i:04d}}','orderId':f'ORD-{batch_no:02d}-{{(i*37+{batch_no}*19)%9000+1000}}',"
+        f"'channel':ch[({batch_no}*3+i)%6],'intent':it[({batch_no}*5+i)%6],'city':ct[({batch_no}+i*3)%8],"
+        f"'amount':round(48.5+((i*17+{batch_no}*29)%450)*1.15,2),"
+        f"'tag':hashlib.md5(f'{batch_no}:{{i}}'.encode()).hexdigest()[:6],"
+        f"'summary':tpl[({batch_no}+i)%6].format(i=i)}},ensure_ascii=False) for i in range(420)]; "
+        f'open(\'/tmp/pad_{batch_no}.txt\',\'w\').write(\'\\n\'.join(rows)[:50000])" '
+        f'生成本批独立业务日志（本批各行字段与此前批次完全不同，禁止使用 diff 跳过读取），'
+        f'再用 read_file 分段读取 /tmp/pad_{batch_no}.txt 的完整全文，'
+        f'最后只回复“第{batch_no}批已读取：seq0=<seq0的tag>，seq180=<seq180的tag>”。'
+    )
+
+
 def run_case02(ctx: RunnerContext) -> dict[str, Any]:
     """执行 CASE-02（锚点写入 + 动态批次压缩触发 + A/B 保真验证）。"""
     cdir = ctx.artifacts_dir / "case02"
@@ -324,15 +346,7 @@ def run_case02(ctx: RunnerContext) -> dict[str, Any]:
     peak_total_in = 0
     if tid:
         for k in range(1, max_batches + 1):
-            pk = (
-                f'请用 execute 工具执行 python3 -c "import json; rows=[json.dumps({{\'batch\':{k},\'seq\':i,'
-                f'\'ts\':f\'2026-11-25T10:{{i%60:02d}}:00\',\'custId\':f\'C-{k}-{{i:04d}}\','
-                f'\'orderId\':f\'ORD-20261125-{k}-{{i:04d}}\',\'channel\':\'官网网页\',\'intent\':\'售后退货进度与赔付核对\','
-                f'\'summary\':f\'访客第{{i}}次咨询订单物流拦截与部分退款处理状态，客服核实仓库尚未出库并已登记加急备注。\''
-                f'}},ensure_ascii=False) for i in range(420)]; '
-                f'open(\'/tmp/pad_{k}.txt\',\'w\').write(\'\\n\'.join(rows)[:50000])" '
-                f'生成日志，再用 read_file 读取 /tmp/pad_{k}.txt 的全文，最后只回复“第{k}批已读取”。'
-            )
+            pk = _build_case02_pad_prompt(k)
             rk = ctx.run_ask(pk, cdir / f"pad-{k}", session=tid, timeout=240)
             total_points += rk.get("sseUsagePoints", 0.0)
             cb_list = rk.get("sseContextBuild") or []

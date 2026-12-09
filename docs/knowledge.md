@@ -170,6 +170,51 @@
 - 最近核对日期：2026-11-28
 - 失效条件或复核提示：`kst-im-cli` 修复 `contacted` 判定或 `--page` 分页缺陷，或在线统计/KICP 口径调整时复核
 
+## K-013：`kuaibuddy-staff` 会话级 Token 口径、`sessions.model_id` 初始归因边界与千锤双环境 `agentId` 隔离
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋生产只读实测）
+- 适用模块与版本：`web-agent`（commit `bca85be` 及之后）、`service-agent`（`SessionServiceImpl.java`）及生产/预生产共用 `buddy_agent` 库查询场景
+- 适用条件：使用 `kuaibuddy-staff` 接口统计会话 Token 用量、缓存命中率，或在共享库下按 `agentId` 区分生产与预生产千锤会话时
+- 结论或建议：
+  1. **会话级 Token 与缓存命中率口径**：`web-agent@bca85be` 已为 `POST /api/v1/staff/sessions` 新增 `inputTokens`、`cachedTokens`、`outputTokens`（由 `SessionModelCallUsageMapper.xml` 按 `session_id` 对 `session_model_call_usage` 求和，无用量记 `0`）。其中 `cachedTokens` 为 `inputTokens` 的子集，加权缓存命中率应按 `SUM(cachedTokens) / NULLIF(SUM(inputTokens), 0)` 计算（与 [常用只读排查 SQL 速查表](../.agents/skills/kb-db-query/references/common-queries.md) 一致，注意区分 Langfuse `usageDetails.input` 不含缓存的口径）。
+  2. **`sessions.model_id` 初始归因边界**：`SessionServiceImpl.java#L155` 仅在新建会话时写入 `sessions.model_id`，同会话后续续聊不覆盖；而 `staff/sessions` 将该会话全部 `session_model_call_usage` 求和，因此发生冷却切模（见 [K-002](#k-002主模型采用会话粘性与异常冷却单向迁移机制)）或含追问/辅助子调用时，用量均归于初始 `modelId`。需单次调用级模型拆分时，须查 `session_model_call_usage.model_id` 或 Langfuse。
+  3. **千锤双环境 `agentId` 隔离与消息角色**：沿用 [K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)，生产与预生产共用 MySQL `buddy_agent`，`staff/sessions` 不按 `agents.env` 自动过滤。`2026-12-02` 生产全量核查 `userId = -1` 会话确认：**生产千锤为 `agentId = 247`**、**预生产千锤为 `agentId = 641`**，统计生产千锤数据时须显式限定 `agentId = 247` 并排除 `641`。此外，`/staff/messages` 除 `user`/`assistant`/`tool` 外还返回 `reasoning` 与 `followup` 角色，统计对话轮次以 `role == "user"` 计数并与去重 `runId` 交叉核验。
+- 依据：`web-agent` commit `bca85be`（`SessionModelCallUsageMapper.xml`、`StaffSessionVO.java`、`StaffQueryServiceImpl.java`）、`service-agent` `SessionServiceImpl.java#L155`；`2026-12-02` 生产 `agentId=247`（`2026-11-26 ~ 2026-12-02`，193 会话 / 16,952 消息，零违反 `cached <= input`、四维守恒全通过、`user` 轮次与去重 `runId` 100% 一致）脱敏统计结论
+- 关联任务／用例：[TASK-004](../tasks/TASK-004-生产环境指定周期对话质量分析.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)、[K-002](#k-002主模型采用会话粘性与异常冷却单向迁移机制)、[K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)
+- 确认人：用户确认沉淀（2026-12-02）
+- 最近核对日期：2026-12-02
+- 失效条件或复核提示：`staff/sessions` Token 聚合逻辑变更、生产/预生产分库隔离，或千锤专家新建/变更 `agentId` 时复核
+
+## K-014：生产千锤 Agent（`agentId=247`）缓存命中率与工具返回体量／对话轮次实证规律
+- 类型：排查经验／测试策略
+- 验证状态：已确认（脱敏生产全量数据实证；超大体量下上下文压缩重写前缀与单步大结果净增量各自定量占比待 Langfuse step 级 trace 进一步拆解）
+- 适用模块与版本：生产环境千锤 Agent（`agentId = 247`、`deepseek-v4-1-flash-261017`）对话诊断与流程配置场景
+- 适用条件：分析或优化千锤 Agent 缓存命中率、排查公司或会话维度命中率偏低原因时
+- 结论或建议：
+  1. **单轮工具深度呈倒 U 型**：`2026-11-26 ~ 2026-12-02` 全量 193 会话（372 轮、5,542 工具调用，全局加权命中率 `87.56%`）中，单轮会话（100 条）在 `1-5` 次工具时因冷启动前缀未摊薄仅 `83.55%`，`6-15` 次达峰值 `90.91%`，`16-30` 次维持 `89.35%`，`31+` 次反跌至 `83.49%`。
+  2. **累计工具返回体量（`toolResKB`）是比轮间间隔更核心的下拉因子**：全量按单会话累计 `toolResult` 字符量分桶，加权命中率单调下降：`<=50KB` `90.85%` → `50-150KB` `90.28%` → `150-300KB` `88.37%` → `300-450KB` `84.74%` → `>450KB` `82.92%`（控制 2 轮会话同样由 `<=150KB` 的 `91.22%` 降至 `>350KB` 的 `85.63%`）。当控制 `toolResKB <= 200KB` 时，多轮会话最大轮间间隔从 `<=5m`（`91.12%`）拉长至 `>60m`（`91.26%`）几乎无衰减；未控制前 `5-30m` 桶偏低（`87.52%`）系该桶集中了 `>350KB` 重诊断会话的混淆效应。
+  3. **排查与优化优先级**：排查高消耗公司缓存命中率偏低（如 `<84%`）时，优先核查是否存在大量高工具返回体量（`>300KB`，高频来自 `运行命令`、`优化卡片`、`读取文件`、`获取流程`）或会话中断，其次再区分极短单轮（1-5 次工具）冷启动因素，避免未经控制变量直接归因于“多轮间隔超时”。至于 `>300KB` 会话命中下降中“大工具净增量”与 `CompactionConfig` / `ToolResultEvictionConfig` 前缀重写各自的定量占比，仍需连通 Langfuse 获取 step 级轨迹核实。
+- 依据：`2026-12-02` 生产 `agentId=247` 近 7 天脱敏全量统计（193 会话 / 54 公司 / 714.43M Input Tokens，含控制变量对照）及 `service-agent` `AgentFactory.java#L289-L325`
+- 关联任务／用例：[KB-CACHE-001](../tests/cases/KB-CACHE-001.md)、[K-013](#k-013kuaibuddy-staff-会话级-token-口径sessionsmodel_id-初始归因边界与千锤双环境-agentid-隔离)
+- 确认人：用户确认沉淀（2026-12-02）
+- 最近核对日期：2026-12-02
+- 失效条件或复核提示：千锤主模型切换、上游 Provider KV Cache TTL／策略变化，或 `CompactionConfig` / `ToolResultEvictionConfig` 参数与工具返回裁剪策略调整时复核
+
+## K-015：生产环境变更须先更新预生产再更新生产，防止双环境版本倒挂与不一致
+- 类型：风险经验／发布与测试规范
+- 验证状态：已确认（用户明确要求录入＋实测佐证）
+- 适用模块与版本：KuaiBuddy 全模块（后端服务、Nacos 配置、Skill／专家配置等）预生产与生产发布及回归排查场景
+- 适用条件：面向生产环境的任何代码发版、配置调整、Skill 或专家热更新，以及相关预生产验证与问题排查
+- 结论或建议：
+  1. **强制变更顺序**：更新生产环境（服务代码、Nacos 配置、Skill 或专家配置等）时，**必须先更新预生产环境并验证通过，再更新生产环境**，严禁跳过预生产直接改生产或仅更新生产不回同步预生产。
+  2. **不一致与倒挂风险**：先更新生产会造成预生产与生产版本/规则倒挂，导致预生产回归结论失真、已修复问题在预生产误报复现，或基于预生产旧版配置得出错误的业务诊断建议。
+  3. **核查习惯**：开展预生产回归或跨环境问题排查前，应先核对预生产与生产对应 Skill（`agent_skills.updated_at`）、Nacos 配置及服务版本是否对齐，排除环境倒挂干扰。
+- 依据：用户于 2026-12-08 明确提出录入要求；2026-12-08 预生产千锤话术进化专家（`agentId=641`）排查实证（预生产 Skill `dialog-process-optimization-http` `id=1172` 停留于 `2026-11-30`，滞后于生产 `id=1051` 的 `2026-12-04` 版本，缺失后续空提示词节点按 `inheritedFrom` 继承首节点的规则，致 4/5 条诊断建议涉嫌误出 `CHANGE`）
+- 关联任务／用例：[KB-RELEASE-SMOKE-001.md](../tests/cases/KB-RELEASE-SMOKE-001.md)、[K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)
+- 确认人：用户确认沉淀（2026-12-08）
+- 最近核对日期：2026-12-08
+- 失效条件或复核提示：后续建立自动化的“预生产→生产”强制发布门禁及双环境 Skill／配置自动同步机制后复核
+
 ## 知识条目模板（不是已确认知识）
 
 ```markdown

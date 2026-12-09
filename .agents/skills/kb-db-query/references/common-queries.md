@@ -168,3 +168,144 @@ FROM agents
 WHERE id = '<agent_id>'
 LIMIT 20;
 ```
+
+## 6. 单次 Run / 会话一跳定界快筛（排障首跳）
+
+用途：排查运行异常时先花 1 秒锁定精确时间窗、运行终态、`agents.env` 归属及同会话真正出错的轮次（避免查错 `runId` 或盲扫几小时日志）。
+
+> 口径提示：`sessions.status`（`0=active, 1=interrupted, 2=paused, 3=archived, 4=deleted, 5=failed`）、`sessions.source`（`0=用户对话, 1=定时任务`）；使用 `LEFT JOIN` 兼容默认助手（`sessions.agent_id IS NULL`）。
+
+```sql
+-- 6a. 按 run_id 查单轮终态、精确时间窗、会话状态与专家环境归属
+SELECT
+  r.query_id AS run_id,
+  r.session_id,
+  r.comp_id,
+  r.user_id,
+  r.execution_status,
+  r.work_status,
+  r.model_billing_pending,
+  r.created_at AS run_started_at,
+  r.updated_at AS run_updated_at,
+  s.agent_id,
+  a.name AS agent_name,
+  a.env AS agent_env,
+  s.model_id AS session_model_id,
+  s.source AS session_source,
+  s.status AS session_status,
+  s.interrupted_at
+FROM points_consumption_round r
+LEFT JOIN sessions s
+  ON r.session_id = s.session_id
+LEFT JOIN agents a
+  ON s.agent_id = a.id
+WHERE r.query_id = '<run_id>'
+LIMIT 20;
+```
+
+```sql
+-- 6b-1. 按 session_id 汇总同会话全部轮次，定位真正报错的 run_id（防给错轮次）
+SELECT
+  m.run_id,
+  MAX(r.execution_status) AS execution_status,
+  MIN(m.created_at) AS first_msg_at,
+  MAX(m.created_at) AS last_msg_at,
+  COUNT(*) AS msg_rows,
+  COUNT(m.tool_name) AS tool_rows,
+  SUM(
+    CASE
+      WHEN m.tool_result IS NOT NULL AND (
+        m.tool_result LIKE 'Error:%'
+        OR m.tool_result LIKE '%Exit code: 1%'
+        OR m.tool_result LIKE '%Exception%'
+      ) THEN 1
+      ELSE 0
+    END
+  ) AS suspected_tool_errors
+FROM session_short_term_memory m
+LEFT JOIN points_consumption_round r
+  ON m.run_id = r.query_id
+WHERE m.session_id = '<session_id>'
+GROUP BY m.run_id
+ORDER BY first_msg_at ASC
+LIMIT 50;
+
+-- 6b-2. 查看指定 run_id 已落库非静默工具序列与返回前缀（静默工具不落此表，须查 Langfuse）
+SELECT
+  id,
+  role,
+  tool_name,
+  LEFT(tool_args, 200) AS tool_args_preview,
+  CHAR_LENGTH(tool_result) AS tool_result_len,
+  LEFT(tool_result, 300) AS tool_result_preview,
+  created_at
+FROM session_short_term_memory
+WHERE run_id = '<run_id>'
+  AND tool_name IS NOT NULL
+ORDER BY id ASC
+LIMIT 100;
+```
+
+```sql
+-- 6c. 定时任务执行失败直查（当 sessions.source = 1 时优先查看 error_msg）
+SELECT
+  id,
+  task_id,
+  trigger_time,
+  start_time,
+  end_time,
+  status,
+  error_msg,
+  thread_id
+FROM scheduled_task_execution
+WHERE thread_id = '<session_id>'
+ORDER BY id DESC
+LIMIT 20;
+```
+
+## 7. 线上 Skill 元数据与沙箱脚本源码只读核查
+
+用途：排查沙箱内 `.mjs` / `.py` Skill 脚本报错时，直接从库中只读查看线上实际生效的脚本内容（非 Java Git 仓代码）。
+
+```sql
+-- 7a. 按 Skill 名称定位线上启用/已删记录（env 区分环境，scope: 0=全局 1=专家 2=公司 3=个人）
+SELECT
+  id,
+  env,
+  name,
+  scope,
+  agent_id,
+  comp_id,
+  user_id,
+  status,
+  deleted,
+  marketplace_version,
+  updated_at
+FROM agent_skills
+WHERE name = '<skill_name>'
+ORDER BY updated_at DESC
+LIMIT 20;
+
+-- 7b. 列出 Skill 挂载的资源文件清单；INLINE 类型可直接读取 resource_content，COS 类型查看 object_key
+SELECT
+  id,
+  resource_path,
+  storage_type,
+  object_key,
+  byte_size,
+  updated_at
+FROM agent_skill_resources
+WHERE id = <skill_id>
+ORDER BY resource_path ASC
+LIMIT 100;
+
+SELECT
+  id,
+  resource_path,
+  storage_type,
+  resource_content
+FROM agent_skill_resources
+WHERE id = <skill_id>
+  AND resource_path = '<resource_path>'
+LIMIT 5;
+```
