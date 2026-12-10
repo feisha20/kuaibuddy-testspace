@@ -304,6 +304,18 @@ def _dec(val: Any) -> Decimal:
     return Decimal(str(val if val not in (None, "") else "0"))
 
 
+def _detect_case08_leak(tool_out: str, answer: str) -> bool:
+    """判定 Step 3 沙箱检查是否真实报告了文件泄漏（避免回答引述命令中的 'LEAKED' 字面量误判）。"""
+    tool_lines = [line.strip() for line in (tool_out or "").splitlines() if line.strip()]
+    if any(line == "LEAKED" for line in tool_lines):
+        return True
+    if "ABSENT" in tool_lines:
+        return False
+    if re.search(r"(?<![\"'`])LEAKED(?![\"'`])", tool_out or ""):
+        return True
+    return bool(re.search(r"(?<![\"'`])LEAKED(?![\"'`])", answer or ""))
+
+
 def evaluate_case08(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
     """判定 CASE-08 阻塞条件、断连重放、取消真中断及四方积分严格闭合。"""
     if raw.get("blockedReason"):
@@ -390,7 +402,7 @@ def evaluate_case08(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     )
     peak_cache = max((g.get("hit_rate") or 0.0 for g in all_gens), default=0.0)
 
-    if step1_ok and step2_ok and step3_ok and step4_ok and not raw.get("error"):
+    if step1_ok and step2_ok and step3_ok and step4_ok and not raw.get("leakedCleanupTriggered") and not raw.get("error"):
         status = "passed"
         summary = (
             f"断连重放、并发 4006 拦截、/run/cancel 真中断、立即续问不锁死全通过；"
@@ -403,6 +415,8 @@ def evaluate_case08(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
             issues.append("断连重放/并发 4006 未达标")
         if not step2_ok or not step3_ok:
             issues.append("取消真中断或续问恢复未达标")
+        if raw.get("leakedCleanupTriggered"):
+            issues.append("检测到残留测试文件并已触发兜底清理")
         if not step4_ok:
             issues.append(f"四方对账未闭合（bal={bal_delta}, today={today_delta}, runs={sum_consume}）")
         if raw.get("error"):
@@ -637,7 +651,7 @@ def run_case08(ctx: RunnerContext) -> dict[str, Any]:
 
         s3_ans = "".join(e.get("delta", "") for e in s3_events if e.get("type") == "TEXT_MESSAGE_CONTENT")
         s3_tool_out = "\n".join(str(e.get("content", "")) for e in s3_events if e.get("type") == "TOOL_CALL_RESULT")
-        if "LEAKED" in s3_tool_out or "LEAKED" in s3_ans:
+        if _detect_case08_leak(s3_tool_out, s3_ans):
             need_cleanup = True
         raw["step3"] = {
             "run3": run_3,

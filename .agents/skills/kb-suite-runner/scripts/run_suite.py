@@ -55,11 +55,11 @@ SUITE_HELPER = SCRIPT_DIR / "suite_helper.py"
 CLEANUP_SEVERITY = {"failed": 4, "partial": 3, "unknown": 2, "passed": 1, "not_needed": 0}
 
 PARALLEL_LANES: list[tuple[str, list[str]]] = [
-    ("lane_core", ["CASE-01", "CASE-03", "CASE-04"]),
-    ("lane_tools", ["CASE-05", "CASE-07", "CASE-09"]),
+    ("lane_core", ["CASE-01", "CASE-07"]),
     ("lane_compaction", ["CASE-02"]),
-    ("lane_async_media", ["CASE-06", "CASE-10"]),
+    ("lane_async_media", ["CASE-04", "CASE-06", "CASE-10"]),
 ]
+GLOBAL_STATE_SERIAL_CASES = ["CASE-03", "CASE-05", "CASE-09"]
 EXCLUSIVE_SERIAL_CASES = ["CASE-08"]
 
 CASE_RUNNERS: dict[str, Callable[[RunnerContext], dict[str, Any]]] = {
@@ -116,7 +116,7 @@ def resolve_case_list(cases_args: list[str] | None, select_all: bool) -> list[st
 
 
 def plan_execution_stages(selected_cases: list[str], parallel: bool) -> list[dict[str, Any]]:
-    """生成执行阶段计划；--parallel 时非排他组并发、CASE-08 单独串行隔离。"""
+    """生成执行阶段计划；--parallel 时非全局变更组并发、全局状态变更组串行隔离、CASE-08 独占收尾。"""
     selected_set = set(selected_cases)
     if not parallel:
         return [
@@ -138,7 +138,10 @@ def plan_execution_stages(selected_cases: list[str], parallel: bool) -> list[dic
             assigned.update(picked)
 
     # 防御性兜底：若未来新增未入泳道的非排他用例，放入独立并发泳道
-    extra = sorted(selected_set - assigned - set(EXCLUSIVE_SERIAL_CASES), key=case_sort_key)
+    extra = sorted(
+        selected_set - assigned - set(GLOBAL_STATE_SERIAL_CASES) - set(EXCLUSIVE_SERIAL_CASES),
+        key=case_sort_key,
+    )
     if extra:
         active_lanes.append({"name": "lane_extra", "cases": extra})
 
@@ -147,8 +150,19 @@ def plan_execution_stages(selected_cases: list[str], parallel: bool) -> list[dic
             {
                 "stage": len(stages) + 1,
                 "mode": "parallel_lanes",
-                "reason": "非排他泳道并发，同泳道内保持串行",
+                "reason": "无账号全局状态变更泳道并发，同泳道内保持串行",
                 "lanes": active_lanes,
+            }
+        )
+
+    state_mutating = [cid for cid in GLOBAL_STATE_SERIAL_CASES if cid in selected_set]
+    if state_mutating:
+        stages.append(
+            {
+                "stage": len(stages) + 1,
+                "mode": "serial_state_mutating",
+                "reason": "CASE-03/05/09 修改账号级长期记忆/个人MCP/个人Skill并改写 sysPrompt，严禁与 CASE-01/02/08 时间交叉，须逐一串行并自清理",
+                "lanes": [{"name": "state_mutating", "cases": state_mutating}],
             }
         )
 

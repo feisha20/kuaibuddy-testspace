@@ -90,7 +90,7 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 - **禁止修改固定契约**：各用例的 Exact Prompt、边界规格（如特定样本格式或最小生图规格）及参数格式以 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 为准，不得随意改写。
 - **静默工具必须查 Langfuse**：`load_skill_through_path` 等静默工具不透出 SSE（参见 `K-003` / `K-008`），须通过 `langfuse_fetch.py` 复用逻辑（`ProxyHandler({})` 直连、`fields=core,basic,usage,model,time`）在根 Span 带 `endTime` 收口后统计全部 `GENERATION` 与 `TOOL`。
 - **强自清理边界**：涉及写副作用的用例（如长期记忆、个人 MCP、定时任务、沙箱临时文件、运行态取消、个人 Skill、AI 生图等）必须在 `try ... finally` 中清理临时测试资产，并复核测试前既有基线数据完全无损。
-- **实时落盘动作**：每次真实执行、时间窗（含 `+08:00` 或 UTC 时区）与脱敏证据路径实时记录到 `<RUN_DIR>/execution.md`，不预填成功。
+- **实时落盘动作**：每次真实执行、时间窗（统一使用北京时间 `+08:00`）与脱敏证据路径实时记录到 `<RUN_DIR>/execution.md`，不预填成功。
 
 ### 步骤 4：整理 `result.md` 与 `artifacts/report-data.json`
 
@@ -123,5 +123,5 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render 
 
 ### 步骤 6：交付结果与安全红线
 
-- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html` 的工作区相对路径链接（禁止使用 `file://` URL）。
+- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html` 的工作区相对路径链接（禁止使用 `file://` URL）；回复中涉及执行时间或日志时间点统一使用北京时间（`+08:00`）。
 - 安全红线：不在对话、脚本、日志或报告中输出凭据/Token/未经脱敏的生产客户信息；不擅自启动浏览器进行 UI 操作；不自动提交或推送 Git。

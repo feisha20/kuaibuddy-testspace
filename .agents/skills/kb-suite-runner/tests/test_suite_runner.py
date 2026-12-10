@@ -102,13 +102,21 @@ class SuiteRunnerTest(unittest.TestCase):
         self.assertEqual(serial[0]["mode"], "serial")
 
         stages = run_suite.plan_execution_stages(ALL_CASE_IDS, parallel=True)
-        self.assertEqual(len(stages), 2)
+        self.assertEqual(len(stages), 3)
         self.assertEqual(stages[0]["mode"], "parallel_lanes")
         stage1_cases = [c for lane in stages[0]["lanes"] for c in lane["cases"]]
-        self.assertNotIn("CASE-08", stage1_cases)
-        self.assertEqual(len(stage1_cases), 9)
-        self.assertEqual(stages[1]["mode"], "serial_exclusive")
-        self.assertEqual(stages[1]["lanes"][0]["cases"], ["CASE-08"])
+        for isolated in ("CASE-03", "CASE-05", "CASE-08", "CASE-09"):
+            self.assertNotIn(isolated, stage1_cases)
+        self.assertEqual(len(stage1_cases), 6)
+        self.assertEqual(stages[1]["mode"], "serial_state_mutating")
+        self.assertEqual(stages[1]["lanes"][0]["cases"], ["CASE-03", "CASE-05", "CASE-09"])
+        self.assertEqual(stages[2]["mode"], "serial_exclusive")
+        self.assertEqual(stages[2]["lanes"][0]["cases"], ["CASE-08"])
+
+        c01_c05 = run_suite.plan_execution_stages(["CASE-01", "CASE-05"], parallel=True)
+        self.assertEqual(len(c01_c05), 2)
+        self.assertEqual([c for lane in c01_c05[0]["lanes"] for c in lane["cases"]], ["CASE-01"])
+        self.assertEqual(c01_c05[1]["lanes"][0]["cases"], ["CASE-05"])
 
     def test_prod_guard_and_dry_run_cli(self) -> None:
         err_buf = io.StringIO()
@@ -337,6 +345,42 @@ class SuiteRunnerTest(unittest.TestCase):
         )
         self.assertEqual(evaluate_case08({"blockedReason": "余额 <= 10"})["status"], "blocked")
         self.assertEqual(evaluate_case10({"blockedReason": "余额 <= 150"})["status"], "blocked")
+
+    def test_case08_leak_detection_ignores_quoted_command_text(self) -> None:
+        from runner.cases_platform import _detect_case08_leak
+
+        quoted_ans = (
+            "实际执行 `python3 -c \"import os; print('ABSENT' if not os.path.exists('x') else 'LEAKED')\"`，"
+            "输出为 `ABSENT`。未生成且会话正常。"
+        )
+        self.assertFalse(_detect_case08_leak("Exit code: 0\n\nABSENT\n", quoted_ans))
+        self.assertTrue(_detect_case08_leak("Exit code: 0\n\nLEAKED\n", "检测到残留"))
+        self.assertFalse(_detect_case08_leak("", quoted_ans))
+        self.assertTrue(_detect_case08_leak("", "检查结果为 LEAKED，文件已生成"))
+
+        leaked_eval = evaluate_case08(
+            {
+                "startedAt": "2026-12-09 18:00:00 +08:00",
+                "durationMs": 5000,
+                "threadId": "t08_leak",
+                "leakedCleanupTriggered": True,
+                "step1": {"run1": "r81", "run4006": "r8x", "threadInActiveDuring": True, "concErrors": [{"code": 4006}], "observeReplayedStarted": True, "observeFinished": True, "observeAnswer": "CASE08-OBSERVE-OK-8848", "threadInActiveAfter": False},
+                "step2": {"run2": "r82", "cancelCode": 8, "hasCancelled": True, "hasRunFinished": False, "sseToolStarts": ["运行命令"], "threadInActiveAfter": False},
+                "step3": {"run3": "r83", "finished": True, "errors": [], "toolOut": "ABSENT", "answer": "未生成且会话正常"},
+                "step4_reconcile": {
+                    "balanceDelta": "0.51",
+                    "todayConsumedDelta": "0.51",
+                    "perRun": {
+                        "RUN_1": {"consumeCount": 1, "consumePoints": "0.17", "lfGenerations": []},
+                        "RUN_2": {"consumeCount": 1, "consumePoints": "0.10", "lfGenerations": []},
+                        "RUN_3": {"consumeCount": 1, "consumePoints": "0.24", "lfGenerations": []},
+                        "RUN_4006": {"consumeCount": 0, "deductCount": 0, "lfObsCount": 0},
+                    },
+                },
+            }
+        )
+        self.assertEqual(leaked_eval["status"], "failed")
+        self.assertIn("残留测试文件", leaked_eval["summary"])
 
     def test_build_report_payload_passes_all_quality_gates(self) -> None:
         env_cfg, meta = parse_env_config_yaml(SAMPLE_PREPROD_YAML, env_name="preprod")
