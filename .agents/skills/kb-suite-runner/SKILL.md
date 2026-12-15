@@ -7,7 +7,7 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 
 本技能用于在受控授权前提下编排执行 KuaiBuddy 核心回归测试集 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md)，采集对话 SSE、接口、Nacos 配置及 Langfuse 观测证据，并严格通过门禁校验生成可离线分享的单文件交互式 HTML 回归报告。
 
-> **单真源约定**：[KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md)（3.1、3.2 与第 4 节）是能力域、能力标签与用例清单的**唯一事实源**；[render_suite_report.py](scripts/render_suite_report.py) 校验和渲染时会自动解析该 Markdown 并注入 HTML 模板。后续增删改任何用例或标签，只需维护测试集 Markdown 本身，无需修改模板、脚本或本技能。
+> **单真源约定**：[KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md)（3.1、3.2 与第 4 节）是能力域、能力标签与用例清单的**唯一事实源**；[render_suite_report.py](scripts/render_suite_report.py) 校验和渲染时会自动解析该 Markdown 并注入 HTML 模板。目录变更会自动反映到报告。新增自动化用例还要在 `run_suite.py` 的 `CASE_RUNNERS` 中登记实现并核对并发安全。预览会列出目录未实现项 `unimplementedCases` 和已登记但未列入目录的 `unlistedRunners`。若选中尚未实现的项，执行器在登录前中止，改用 `--cases` 明确选择已实现子集。
 
 ## 复用工作区资产（优先复用，不重复实现）
 
@@ -37,11 +37,11 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 ### 步骤 1：范围确认与环境预检
 
 1. 明确目标环境（`test` / `preprod` / `prod`）、本次执行的 Case 子集（支持单用例、局部组合或全量回归），以及是否复用长期 `TASK_ID`（默认单次请求不分配 `TASK_ID`）。执行前先读取 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中对应 `CASE-xx` 小节，确认最新提示词、前置门槛与验收口径。
-2. 执行一次登录刷新对应环境的隔离令牌缓存（禁止打印令牌原文）：
+2. 执行器默认在初始化后统一登录。仅手工执行时自行刷新对应环境的隔离令牌缓存（禁止打印令牌原文）：
    ```bash
    KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json
    ```
-   登录默认按环境与身份隔离保存在 `.runtime/cache/kuaibuddy/token-<env>-<hash>.json`（可通过返回的 `tokenPath` 或 `kb_e2e.js token-path` 获取，也可直接用 `kb_e2e.js api` 调用站内接口）。若包含 `CASE-08`，拍完 Step 0 基线后全程复用该隔离缓存文件中的 `accessToken`，不要再次登录以免影响积分基线核对。
+   登录默认按环境与身份隔离保存在 `.runtime/cache/kuaibuddy/token-<env>-<hash>.json`（可通过返回的 `tokenPath` 或 `kb_e2e.js token-path` 获取，也可直接用 `kb_e2e.js api` 调用站内接口）。预检后，普通接口和对话均使用 `--cache-only`，流式与上传请求核对同一份已验证缓存。`--skip-login` 只跳过刷新，仍核验站点、公司、账号和有效期。回归期间不得覆盖默认缓存路径或自动重登。
 3. **前置门禁与配置采集**：
    - 检查运维窗口 `GET /service/agent/api/v1/agent/maintenance`（须 `enabled == false`）与积分余额 `POST /web/agent/api/v1/points/account`（`CASE-08` 需 `> 10` 积分，`CASE-10` 需 `> 150` 积分）。
    - **环境配置采集（DBX MCP）**：通过 `dbx` 服务调用 `dbx_nacos_get_config`（在 DeepSeek Harness 中经 `call_mcp_tool` 传 `ServerName="dbx"`, `ToolName="dbx_nacos_get_config"`）只读读取 `data_id="service-agent.yaml"`、`group="DEFAULT_GROUP"`（`connection_name`：`test` 用 `nacos-kuaibuddy-tkf`，`preprod` 用 `nacos-kuaibuddy-预生产`，`prod` 仅在获授权后用 `nacos-kuaibuddy-生产`），提取 `envConfig` 六项展示字段与 `CASE-02` 压缩阈值。
@@ -71,6 +71,8 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 
 脚本会自动创建 `.runtime/tasks/...` 或 `.runtime/requests/...` 目录、`logs/ screenshots/ artifacts/`、预填 `plan.md / execution.md / result.md` 中的时间、当前 `gitCommit` 与 `worktreeDirty`，并在 `artifacts/report-data.json` 生成初始骨架。随后补全 `plan.md` 中的范围、依据与清理边界。
 
+如已初始化，执行时传 `--run-dir "<RUN_DIR>"` 和相同的 `--env`、`--task-id`（单次请求省略任务编号）。执行器校验 `.run-init.json`、未改动的执行记录和结果、空证据目录及原始报告骨架，启动时排他创建 `.suite-started`。已启动、预检阻塞、历史手工创建或已有证据的目录都不能再次启动。重试须新建 Run，保留旧报告。省略 `--run-dir` 时由执行器自动初始化，无需提前创建。
+
 ### 步骤 3：使用统一执行器（`run_suite.py`）或按用例规范多口径取证
 
 推荐优先通过参数化执行器 [run_suite.py](scripts/run_suite.py) 调度单用例、局部组合或全量 10 项回归（内置三道门禁渲染与 `try ... finally` 自清理）：
@@ -79,17 +81,19 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 # 预览执行阶段与并行隔离计划（无网络调用、不写入 .runtime/）
 python3 .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --all --parallel --dry-run
 
-# 复用 Nacos 配置快照并发执行全量回归（CASE-08 自动后置独立串行，prod 必须加 --confirm-prod）
+# 自动创建独立 Run。并行模式下 CASE-03/05/06/09 逐项串行，CASE-08 独占收尾。prod 须另获授权并加 --confirm-prod
 python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
   --env preprod --all --parallel --task-id TASK-005 \
   --nacos-yaml .runtime/scratch/service-agent-preprod.yaml
 ```
 
+执行前须取得维护接口的成功响应及布尔值 `enabled=false`。预检失败时记录阻塞，不调度业务用例。`run_suite.py` 返回 `0` 表示所选用例通过、清理已核实或无需清理且报告校验成功；`1` 表示报告门禁失败；`2` 表示参数、目录、预检或渲染异常；`3` 表示报告校验成功但有失败、阻塞、漏测或清理未核实。`--dry-run` 仅表示预览结果。任何退出码都不代替正式发版审批。
+
 若手工/定制执行单项用例，仍须严格遵守 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中的**固定输入提示词**与 [用例执行速查与避坑指南](references/case-execution-guide.md)：
 
 - **禁止修改固定契约**：各用例的 Exact Prompt、边界规格（如特定样本格式或最小生图规格）及参数格式以 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 为准，不得随意改写。
 - **静默工具必须查 Langfuse**：`load_skill_through_path` 等静默工具不透出 SSE（参见 `K-003` / `K-008`），须通过 `langfuse_fetch.py` 复用逻辑（`ProxyHandler({})` 直连、`fields=core,basic,usage,model,time`）在根 Span 带 `endTime` 收口后统计全部 `GENERATION` 与 `TOOL`。
-- **强自清理边界**：涉及写副作用的用例（如长期记忆、个人 MCP、定时任务、沙箱临时文件、运行态取消、个人 Skill、AI 生图等）必须在 `try ... finally` 中清理临时测试资产，并复核测试前既有基线数据完全无损。
+- **强自清理边界**：涉及写副作用的用例（如长期记忆、个人 MCP、定时任务、沙箱临时文件、运行态取消、个人 Skill、AI 生图等）必须在 `try ... finally` 中清理临时测试资产，并复核测试前既有基线数据完全无损。定时任务须核对完整分页基线、当轮成功创建回执中的唯一 ID 和新任务回读。创建异常、已有 ID 或归属不明时禁止修改、暂停或删除，记录可能残留。
 - **实时落盘动作**：每次真实执行、时间窗（统一使用北京时间 `+08:00`）与脱敏证据路径实时记录到 `<RUN_DIR>/execution.md`，不预填成功。
 
 ### 步骤 4：整理 `result.md` 与 `artifacts/report-data.json`
@@ -114,11 +118,17 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render 
   --data "<RUN_DIR>/artifacts/report-data.json" \
   --out "<RUN_DIR>/artifacts/report.html"
 
-# 多次局部执行合并输出总览报告（后者覆盖同 ID 用例，自动重算汇总并清除单次 aiSummary）
+# 同环境、同测试集版本、同数据类型才能合并。每例记录来源 Run，后传入的同 ID 结果覆盖前者
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render \
   --data "<RUN_A>/artifacts/report-data.json" \
   --data "<RUN_B>/artifacts/report-data.json" \
   --out "<RUN_DIR>/artifacts/merged-report.html"
+
+# 同一版本的实测数据按环境分栏，各自统计
+python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render --compare-envs \
+  --data "<TEST_RUN>/artifacts/report-data.json" \
+  --data "<PREPROD_RUN>/artifacts/report-data.json" \
+  --out "<RUN_DIR>/artifacts/comparison.html"
 ```
 
 ### 步骤 6：交付结果与安全红线

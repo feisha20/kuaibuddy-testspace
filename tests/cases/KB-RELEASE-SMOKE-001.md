@@ -1,48 +1,83 @@
 # KB-RELEASE-SMOKE-001：KuaiBuddy 发版准出冒烟测试用例（可执行操作版）
 
-- **状态**：可执行草案（基于 `beta` 分支源码及工具链编写，可直接交由 Agent 或测试人员逐条执行；正式发版阈值待团队确认）
+- **状态**：可执行草案（基于 `beta` 分支源码及工具链编写，须逐项核准授权和前置条件；正式发版阈值待团队确认）
 - **所属模块**：KuaiBuddy 核心底座与高频业务链路
 - **优先级**：P0（发版准出必跑）
-- **适用对象**：既支持 **Agent 通过 CLI + 脚本全自动执行与取证**，也支持 **人工在工作台 Web 端逐项操作验证**
+- **适用对象**：由 Agent 通过 CLI 与脚本取证，再由测试人员按判定标准复核。人工 Web 操作仅在明确授权时进行
 - **关联资产**：[architecture.md](../../docs/architecture.md)、[knowledge.md](../../docs/knowledge.md)、[KB-CACHE-001.md](KB-CACHE-001.md)、[KB-MEMORY-001.md](KB-MEMORY-001.md)
 
 ---
 
 ## 0. 执行前统一初始化（Agent / 自动化执行必跑）
 
-在仓库根目录执行以下命令，选定目标环境与独立 Run 目录（**禁止覆盖历史 Run，禁止输出任何密码/Token**）：
+在仓库根目录的独立 Bash 会话中逐段执行。先明确目标环境、专用测试账号及写入和清理授权，选定目标环境与独立 Run 目录（**禁止覆盖历史 Run，禁止输出任何密码/Token**）：
 
 ```bash
-# 1. 选择目标环境（预生产：.env.preprod + prd；测试：.env.test + test；生产需明确授权：.env.prod + prd）
-export KB_ENV_FILE=".env.preprod"
-export OBS_ENV="prd"   # prd 对应预生产/生产 Langfuse；test 对应测试 Langfuse
+# 1. 按授权先显式设置 KB_ENV_FILE 为 .env.test、.env.preprod 或 .env.prod，生产需另行明确授权。
+set -euo pipefail
+umask 077
+case "${KB_ENV_FILE:-}" in
+  .env.test) export OBS_ENV=test ;;
+  .env.preprod|.env.prod) export OBS_ENV=prd ;;
+  *) echo "请先设置目标环境 KB_ENV_FILE" >&2; exit 1 ;;
+esac
+export KB_ENV_FILE
+if [[ -n "${KB_TOKEN_FILE:-}${KB_TOKEN_DIR:-}" ]]; then
+  echo "冒烟回归禁止覆盖默认隔离缓存" >&2
+  exit 1
+fi
 
 # 2. 创建本次发版冒烟独立 Run 目录
-export RUN_DIR=$(python3 - <<'PY'
-from datetime import datetime, timezone
-from pathlib import Path
-import secrets
-
-run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + "发版准出冒烟-" + secrets.token_hex(3)
-run = Path(".runtime/requests/发版准出冒烟") / run_id
-run.mkdir(parents=True, exist_ok=False)
-templates = Path(".agents/skills/kb-test-execution/assets")
-for name in ("plan.md", "execution.md", "result.md"):
-    content = (templates / name).read_text(encoding="utf-8")
-    content = content.replace("{{TASK_ID}}", "无（单次请求）").replace("{{RUN_ID}}", run_id)
-    (run / name).write_text(content, encoding="utf-8")
-for name in ("logs", "screenshots", "artifacts"):
-    (run / name).mkdir()
-print(run)
+export RUN_DIR
+RUN_DIR=$(python3 - <<'PY'
+import json, os, subprocess, sys
+args = [sys.executable, '.agents/skills/kb-suite-runner/scripts/suite_helper.py', 'init-run',
+        '--summary', '发版准出冒烟', '--env', os.environ['KB_ENV_FILE'].removeprefix('.env.')]
+print(json.loads(subprocess.check_output(args))['runDir'])
 PY
 )
 echo "RUN_DIR=$RUN_DIR"
 
-# 3. 强制登录并刷新 Token（缓存至 .runtime/cache/kuaibuddy-preprod/token.json）
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > "$RUN_DIR/artifacts/login_check.json"
+# 3. 用本次环境刷新默认隔离缓存，后续全部复用该环境的已核验缓存。
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json > /dev/null
+
+# 本次 Run 的 Python 片段共用执行器，不拼接令牌。普通接口还要校验业务码。
+cat > "$RUN_DIR/smoke_api.py" <<'PY'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, '.agents/skills/kb-suite-runner/scripts')
+from runner.common import RunnerContext
+ctx = RunnerContext(os.environ['KB_ENV_FILE'].removeprefix('.env.'), Path(os.environ['RUN_DIR']), skip_login=True)
+if ctx.langfuse_env != os.environ['OBS_ENV']:
+    raise RuntimeError('业务环境与观测组不匹配')
+
+def api(method, path, body=None):
+    response = ctx.api_json(method, path, body, timeout=15)
+    if response.get('code') != 8 or response.get('success') is False:
+        raise RuntimeError('接口未成功，停止后续依赖步骤')
+    return response.get('data')
+
+def trace(label):
+    import json
+    receipt = json.loads((ctx.artifacts_dir / (label + '.json')).read_text())
+    if receipt.get('ok') is not True or not receipt.get('runId'):
+        raise RuntimeError('缺少本轮成功回执')
+    result = ctx.fetch_langfuse_run(receipt['runId'], out_file=ctx.artifacts_dir / label / 'langfuse.json')
+    if not result['rootEnded'] or not result['generations']:
+        raise RuntimeError('观测证据缺失或未收口')
+    return result
+PY
+
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+from smoke_api import ctx
+from run_suite import _preflight
+reason = _preflight(ctx)
+if reason:
+    raise SystemExit(reason)
+PY
 
 # 4. 查询当前可用技能，挑出 1 个中文名称只读技能用于 SMOKE-002
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js skills --json > "$RUN_DIR/artifacts/skills.json"
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js skills --cache-only --json > "$RUN_DIR/artifacts/skills.json"
 python3 -c "
 import json
 data = json.load(open('$RUN_DIR/artifacts/skills.json'))
@@ -52,7 +87,7 @@ for s in items[:20]:
 "
 ```
 
-> **辅助工具约定**：下文脚本统一从 `.runtime/cache/kuaibuddy-preprod/token.json` 读取 `token` 与 `baseUrl`（仅在进程内存中发起请求，不打印凭据），并从 `.env.observability` 读取对应 `OBS_ENV` 的 Langfuse 凭据。
+> **辅助工具约定**　复用 [多环境 CLI](../../.agents/skills/kb-test-execution/references/kuai-buddy-cli.md) 和 [回归执行器](../../.agents/skills/kb-suite-runner/scripts/runner/common.py)。缓存错配、过期、回执不明确或观测失败时停止依赖操作，按阻塞记录并检查可能残留，禁止按名称猜测清理。只对授权查询加载对应观测组。生产与预生产共用观测组，须核对本次请求标识。
 
 ---
 
@@ -65,7 +100,7 @@ for s in items[:20]:
 
 ```bash
 # Step 1: 发起第 1 轮对话
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   "请用约600字介绍企业微信私域运营的三个核心阶段（纯模型输出，不要调用任何工具或技能）。" \
   --out "$RUN_DIR/artifacts/smoke001_r1" --json > "$RUN_DIR/artifacts/smoke001_r1.json"
 
@@ -73,113 +108,78 @@ export S1_THREAD=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artif
 export S1_RUN1=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke001_r1.json'))['runId'])")
 
 # Step 2: 同一会话发起第 2、3 轮对话
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S1_THREAD" \
   "基于上面内容，补充3条落地避坑建议，约250字（纯模型输出，不要调用任何工具或技能）。" \
   --out "$RUN_DIR/artifacts/smoke001_r2" --json > "$RUN_DIR/artifacts/smoke001_r2.json"
 
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S1_THREAD" \
   "把前面两轮内容提炼为5行要点清单（纯模型输出，不要调用任何工具或技能）。" \
   --out "$RUN_DIR/artifacts/smoke001_r3" --json > "$RUN_DIR/artifacts/smoke001_r3.json"
 
 # Step 3: 核验 Langfuse 第 2、3 轮 Prompt Cache 命中率与 System Prompt 前缀一致性
-python3 - <<'PY'
-import os, sys, json, urllib.request, urllib.parse, base64
-sys.path.insert(0, '.agents/skills/kb-bug-analyse/scripts')
-import local_config
-
-local_config.load_local_config()
-env_key = os.environ.get('OBS_ENV', 'prd').upper()
-host = os.environ[f'KB_LANGFUSE_{env_key}_URL'].rstrip('/')
-pub = os.environ[f'KB_LANGFUSE_{env_key}_PUBLIC_KEY']
-sec = os.environ[f'KB_LANGFUSE_{env_key}_SECRET_KEY']
-auth = base64.b64encode(f'{pub}:{sec}'.encode()).decode()
-run_dir = os.environ['RUN_DIR']
-
-inputs = {}
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+from smoke_api import trace
+from runner import extract_sys_and_tools_from_obs
+systems = []
 for idx in (1, 2, 3):
-    rid = json.load(open(f'{run_dir}/artifacts/smoke001_r{idx}.json'))['runId']
-    flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
-    url = f'{host}/api/public/v2/observations?fields=core,usage,io&filter={urllib.parse.quote(flt)}'
-    req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode())
-    gens = sorted([o for o in data.get('data', []) if o.get('type') == 'GENERATION'], key=lambda x: x.get('startTime', ''))
-    assert gens, f'R{idx} ({rid}) 未查到 GENERATION'
-    u = gens[0].get('usageDetails') or gens[0].get('usage') or {}
-    inp, cached = u.get('input', 0), u.get('input_cached_tokens', 0)
-    tot = inp + cached
-    rate = (cached / tot * 100) if tot else 0.0
-    print(f'R{idx} ({rid}): input={inp}, cached={cached}, hit_rate={rate:.2f}%')
-    if gens[0].get('input'):
-        inputs[idx] = json.dumps(gens[0]['input'], ensure_ascii=False) if not isinstance(gens[0]['input'], str) else gens[0]['input']
-
-if 1 in inputs and 2 in inputs:
-    s1, s2 = inputs[1], inputs[2]
-    pos = next((k for k, (a, b) in enumerate(zip(s1, s2)) if a != b), min(len(s1), len(s2)))
-    print(f'R1 vs R2 首个差异字符位置: {pos} / {len(s1)}')
+    result = trace(f'smoke001_r{idx}')
+    system = extract_sys_and_tools_from_obs(result)[0]
+    usage = result['generations'][0]
+    if not system or not usage['total_in']:
+        raise RuntimeError('系统提示词或用量缺失，无法核对')
+    systems.append(system)
+    print('轮次、输入、命中率', idx, usage['total_in'], usage['hit_rate'])
+print('三轮系统提示词一致', len(set(systems)) == 1)
 PY
 
-# Step 4: 发起长文本 Run → 2 秒后主动断开 SSE → 调 active & observe 验证续接 → 调 cancel 中止
-python3 - <<'PY'
-import json, os, time, urllib.request
-
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-base = cache['baseUrl'].rstrip('/')
-token = cache['token']
+# Step 4: 发起长文本 Run，断开 SSE 后核实 active、observe 和 cancel。
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+import os, time
+from urllib.parse import quote
+from smoke_api import api, ctx
 thread_id = os.environ['S1_THREAD']
-headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
+base = '/service/agent/api/v1/agent/run'
+query = '?threadId=' + quote(thread_id, safe='')
+text = '请详细编写一份3000字的电商大促全流程客服SOP，包含售前、售中、售后每个环节的完整话术示例（纯模型输出）。'
+body = {'threadId': thread_id, 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
 
-# 4.1 发起长文本请求并在读到前 3 个 SSE chunk 后主动断开连接
-body = json.dumps({
-    'threadId': thread_id,
-    'messages': [{'role': 'user', 'content': '请详细编写一份3000字的电商大促全流程客服SOP，包含售前、售中、售后每个环节的完整话术示例（纯模型输出）。'}]
-}).encode()
-req = urllib.request.Request(f'{base}/api/v1/agent/run', data=body, headers=headers, method='POST')
-with urllib.request.urlopen(req, timeout=30) as resp:
-    chunks = 0
-    for line in resp:
-        if line.strip():
-            chunks += 1
-        if chunks >= 5:
-            break  # 模拟客户端 SSE 断连
-print(f'[4.1] 已收到 {chunks} 行 SSE 并模拟断连')
+def active():
+    threads = api('POST', base + '/active', {})
+    if not isinstance(threads, list):
+        raise RuntimeError('活跃会话列表不可核验')
+    return thread_id in threads
 
-# 4.2 查询活跃 Run（验证断连未中断后端执行）
-req_act = urllib.request.Request(f'{base}/api/v1/agent/run/active', data=b'{}', headers=headers, method='POST')
-with urllib.request.urlopen(req_act, timeout=15) as resp:
-    act = json.loads(resp.read().decode())
-print('[4.2] /run/active:', act)
-
-# 4.3 调用 observe 续接事件流（读到 3 行事件即证明可重连）
-req_obs = urllib.request.Request(f'{base}/api/v1/agent/run/observe?threadId={thread_id}', data=b'{}', headers=headers, method='POST')
-with urllib.request.urlopen(req_obs, timeout=20) as resp:
-    obs_lines = 0
-    for line in resp:
-        if line.strip():
-            obs_lines += 1
-        if obs_lines >= 3:
-            break
-print(f'[4.3] /run/observe 续接成功，收到 {obs_lines} 行事件')
-
-# 4.4 调用 cancel 中止执行
-req_can = urllib.request.Request(f'{base}/api/v1/agent/run/cancel?threadId={thread_id}', data=b'{}', headers=headers, method='POST')
-with urllib.request.urlopen(req_can, timeout=15) as resp:
-    can = json.loads(resp.read().decode())
-print('[4.4] /run/cancel:', can)
-time.sleep(3)
-
-# 4.5 验证旧 Run 已在后台真正退出（防 #93411：不依赖后续请求抢占，active 列表应已清空）
-req_act2 = urllib.request.Request(f'{base}/api/v1/agent/run/active', data=b'{}', headers=headers, method='POST')
-with urllib.request.urlopen(req_act2, timeout=15) as resp:
-    act2 = json.loads(resp.read().decode())
-print('[4.5] /run/active after cancel:', act2)
-assert thread_id not in (act2.get('data') or []), f'cancel 后 {thread_id} 仍在后台运行: {act2}'
+if active():
+    raise RuntimeError('本轮开始前会话仍有活动任务')
+with ctx.open_sse(base, body, timeout=30) as stream:
+    started = next((e for e in ctx.iter_sse(stream) if e.get('type') == 'RUN_STARTED'), None)
+    if not started or not started.get('runId') or started.get('threadId') != thread_id:
+        raise RuntimeError('未确认本轮启动，停止并人工核实')
+replay = None
+try:
+    if not active():
+        raise RuntimeError('断连后未在活跃列表查到本会话')
+    with ctx.open_sse(base + '/observe' + query, timeout=20) as stream:
+        replay = next((e for e in ctx.iter_sse(stream) if e.get('type') == 'RUN_STARTED'), None)
+        if not replay or replay.get('runId') != started['runId']:
+            raise RuntimeError('未续接本轮事件流')
+finally:
+    if not replay or replay.get('runId') != started['runId']:
+        raise RuntimeError('本轮归属未复核，禁止按会话取消，须人工核查残留')
+    if active():
+        api('POST', base + '/cancel' + query, {})
+        time.sleep(3)
+        if active():
+            raise RuntimeError('取消后会话仍活跃')
+    else:
+        raise RuntimeError('未实际验证取消，请核查本轮终态')
+print('已核实断连、重放及取消后活跃列表，另需按 runId 核实后台工具是否停止', started['runId'])
 PY
 
 # Step 5: 取消后立即在同一会话发第 5 轮，验证会话未锁死
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S1_THREAD" \
   "只回复两个字：正常" \
   --expect "正常" \
@@ -213,21 +213,14 @@ node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
 export CN_SKILL="<替换为实际中文技能名>"
 
 # Step 1: 记录执行前积分余额
-python3 - <<'PY' > "$RUN_DIR/artifacts/smoke002_points_before.json"
-import json, urllib.request
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-req = urllib.request.Request(
-    f"{cache['baseUrl'].rstrip('/')}/api/v1/points/account",
-    data=b'{}',
-    headers={'Authorization': f"Bearer {cache['token']}", 'Content-Type': 'application/json'},
-    method='POST'
-)
-with urllib.request.urlopen(req, timeout=15) as resp:
-    print(resp.read().decode())
+PYTHONPATH="$RUN_DIR" python3 - <<'PY' > "$RUN_DIR/artifacts/smoke002_points_before.json"
+import json
+from smoke_api import api
+print(json.dumps({'balance': api('POST', '/web/agent/api/v1/points/account', {})['balance']}))
 PY
 
 # Step 2: 第 1 轮——触发中文 Skill + 沙箱写 CSV + Python 统计 + 写/读报告
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   "/$CN_SKILL 请先按该技能做一次简短只读说明；然后在工作区新建目录 smoke_release_tmp，写入文件 smoke_release_tmp/input.csv（内容为三行数据：id,name,score\n1,张三,88\n2,李四,95\n3,王五,72），用 python3 脚本计算平均分和最高分，把结果写入 smoke_release_tmp/smoke_report.md，最后读取 smoke_report.md 并把平均分和最高分回复给我。" \
   --expect "85" --expect "李四" --expect "95" \
   --out "$RUN_DIR/artifacts/smoke002_r1" --json > "$RUN_DIR/artifacts/smoke002_r1.json"
@@ -235,65 +228,39 @@ node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
 export S2_THREAD=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke002_r1.json'))['threadId'])")
 
 # Step 3: 第 2 轮——保存产物到文件库，并核验工作区源文件仍保留
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S2_THREAD" \
   "把刚才生成的 smoke_release_tmp/smoke_report.md 保存到我的文件库，然后用命令检查工作区里的 smoke_release_tmp/smoke_report.md 源文件是否仍然存在并明确告诉我。" \
   --expect "存在" \
   --out "$RUN_DIR/artifacts/smoke002_r2" --json > "$RUN_DIR/artifacts/smoke002_r2.json"
 
-# Step 4: Langfuse 核查静默工具 load_skill_through_path 与沙箱工具链
-python3 - <<'PY'
-import os, sys, json, urllib.request, urllib.parse, base64
-sys.path.insert(0, '.agents/skills/kb-bug-analyse/scripts')
-import local_config
-
-local_config.load_local_config()
-env_key = os.environ.get('OBS_ENV', 'prd').upper()
-host = os.environ[f'KB_LANGFUSE_{env_key}_URL'].rstrip('/')
-auth = base64.b64encode(f"{os.environ[f'KB_LANGFUSE_{env_key}_PUBLIC_KEY']}:{os.environ[f'KB_LANGFUSE_{env_key}_SECRET_KEY']}".encode()).decode()
-rid = json.load(open(f"{os.environ['RUN_DIR']}/artifacts/smoke002_r1.json"))['runId']
-
-flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
-url = f'{host}/api/public/v2/observations?fields=core,usage,io&filter={urllib.parse.quote(flt)}'
-req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-with urllib.request.urlopen(req, timeout=20) as resp:
-    obs = json.loads(resp.read().decode()).get('data', [])
-
-tools = [(o.get('name'), o.get('level'), o.get('statusMessage')) for o in obs if o.get('type') != 'GENERATION']
-print(f'SMOKE-002 R1 ({rid}) 非 GENERATION Span 清单:')
-for name, lvl, msg in tools:
-    print(f'  - {name} | level={lvl} | status={msg}')
+# Step 4: 核查静默工具及沙箱工具链，不打印工具入参或返回原文
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+from smoke_api import trace
+tools = trace('smoke002_r1')['tools']
+print('工具及级别', [(t['name'], t['level']) for t in tools])
+if not any(t['name'] == 'load_skill_through_path' and t['level'] != 'ERROR' for t in tools):
+    raise RuntimeError('未核实技能成功加载')
 PY
 
-# Step 5: 核对文件库落库 & 执行后积分余额变化
-python3 - <<'PY'
-import json, os, urllib.request
-
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-base, token = cache['baseUrl'].rstrip('/'), cache['token']
-headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
-
-# 5.1 按会话查文件库产物
-req_lib = urllib.request.Request(
-    f'{base}/api/v1/library/list-by-session',
-    data=json.dumps({'sessionId': os.environ['S2_THREAD']}).encode(),
-    headers=headers, method='POST'
-)
-with urllib.request.urlopen(req_lib, timeout=15) as resp:
-    lib_data = json.loads(resp.read().decode())
-print('[5.1] 文件库产物:', json.dumps(lib_data, ensure_ascii=False)[:500])
-
-# 5.2 积分前后对比
-before = json.load(open(f"{os.environ['RUN_DIR']}/artifacts/smoke002_points_before.json"))
-req_pts = urllib.request.Request(f'{base}/api/v1/points/account', data=b'{}', headers=headers, method='POST')
-with urllib.request.urlopen(req_pts, timeout=15) as resp:
-    after = json.loads(resp.read().decode())
-print('[5.2] 积分前:', before.get('data'))
-print('[5.2] 积分后:', after.get('data'))
+# Step 5: 核对文件库落库与积分余额变化
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+import json, os
+from decimal import Decimal
+from smoke_api import api, ctx
+items = api('POST', '/web/agent/api/v1/library/list-by-session', {'sessionId': os.environ['S2_THREAD']})
+if not isinstance(items, list) or not any('smoke_report.md' in json.dumps(row) for row in items):
+    raise RuntimeError('本会话文件库缺少报告')
+before = json.loads((ctx.artifacts_dir / 'smoke002_points_before.json').read_text())['balance']
+after = api('POST', '/web/agent/api/v1/points/account', {})['balance']
+delta = Decimal(str(before)) - Decimal(str(after))
+print('积分扣减:', delta)
+if delta <= 0 or Decimal(str(after)) < 0:
+    raise RuntimeError('积分变化不符合预期')
 PY
 
-# Step 6: 清理工作区临时目录（文件库测试文件可通过 /api/v1/library/delete 按返回 id 清理）
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+# Step 6: 清理工作区临时目录（文件库测试文件可通过 /web/agent/api/v1/library/delete 按本轮已确认的 attachmentId 清理）
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S2_THREAD" \
   "请删除工作区里的临时目录 smoke_release_tmp。" \
   --out "$RUN_DIR/artifacts/smoke002_cleanup" --json > "$RUN_DIR/artifacts/smoke002_cleanup.json"
@@ -308,7 +275,7 @@ node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
 ### 判定标准
 - [ ] **[L1]** 第 1 轮回复包含正确统计结果（平均分 `85`、最高分 `李四`/`95`），无沙箱报错（`4052`/`4053`）。
 - [ ] **[L2]** Langfuse 中可明确看到 `load_skill_through_path` 成功加载中文技能正文（非 `skill-<id>` 失败），且包含文件写、命令执行、文件读 Span。
-- [ ] **[L1/L3]** 文件库接口 `/api/v1/library/list-by-session` 查到 `smoke_report.md`；工作区源文件确认保留。
+- [ ] **[L1/L3]** 文件库接口 `/web/agent/api/v1/library/list-by-session` 查到 `smoke_report.md`；工作区源文件确认保留。
 - [ ] **[L3]** 执行后积分余额较执行前合理扣减，无异常负值或零扣减。
 
 ---
@@ -322,32 +289,20 @@ node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
 
 ```bash
 # Step 1: 发起网页抓取请求
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   "请直接抓取网页 https://example.com 的正文内容，原样提取页面主标题（h1）和第一段英文正文，并说明你调用的工具名称。" \
   --expect "Example Domain" \
   --out "$RUN_DIR/artifacts/smoke003" --json > "$RUN_DIR/artifacts/smoke003.json"
 
-# Step 2: Langfuse 核查实际调用 web_fetch 且未触发 web_search 报错
-python3 - <<'PY'
-import os, sys, json, urllib.request, urllib.parse, base64
-sys.path.insert(0, '.agents/skills/kb-bug-analyse/scripts')
-import local_config
-
-local_config.load_local_config()
-env_key = os.environ.get('OBS_ENV', 'prd').upper()
-host = os.environ[f'KB_LANGFUSE_{env_key}_URL'].rstrip('/')
-auth = base64.b64encode(f"{os.environ[f'KB_LANGFUSE_{env_key}_PUBLIC_KEY']}:{os.environ[f'KB_LANGFUSE_{env_key}_SECRET_KEY']}".encode()).decode()
-rid = json.load(open(f"{os.environ['RUN_DIR']}/artifacts/smoke003.json"))['runId']
-
-flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
-url = f'{host}/api/public/v2/observations?fields=core,io&filter={urllib.parse.quote(flt)}'
-req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-with urllib.request.urlopen(req, timeout=20) as resp:
-    obs = json.loads(resp.read().decode()).get('data', [])
-
-for o in obs:
-    if o.get('type') != 'GENERATION':
-        print(f"  - {o.get('name')} | level={o.get('level')} | status={o.get('statusMessage')}")
+# Step 2: 核查实际调用 web_fetch 且未触发 web_search 报错
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+from smoke_api import trace
+tools = trace('smoke003')['tools']
+print('工具及级别', [(t['name'], t['level']) for t in tools])
+if not any(t['name'] == 'web_fetch' and t['level'] != 'ERROR' and t['output'] for t in tools):
+    raise RuntimeError('没有网页抓取成功证据')
+if any(t['name'] == 'web_search' and t['level'] == 'ERROR' for t in tools):
+    raise RuntimeError('网页搜索工具报错')
 PY
 ```
 
@@ -370,14 +325,14 @@ PY
 
 ```bash
 # Step 1: 发起文生图请求
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   "请生成一张16:9的极简科技风浅蓝背景横幅图，画面中不要出现任何文字，适合作为客服团队早会封面。" \
   --out "$RUN_DIR/artifacts/smoke004_r1" --json > "$RUN_DIR/artifacts/smoke004_r1.json"
 
 export S4_THREAD=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke004_r1.json'))['threadId'])")
 
 # Step 2: 回读消息提取图片 URL 并验证 HTTP 200 可访问
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js messages --session "$S4_THREAD" --json > "$RUN_DIR/artifacts/smoke004_msgs.json"
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js messages --cache-only --session "$S4_THREAD" --json > "$RUN_DIR/artifacts/smoke004_msgs.json"
 python3 - <<'PY'
 import json, os, re, urllib.request
 raw = open(f"{os.environ['RUN_DIR']}/artifacts/smoke004_msgs.json").read()
@@ -390,22 +345,19 @@ for u in urls[:3]:
 PY
 
 # Step 3: 保存生成的图片到文件库并验证入库
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
+node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   --session "$S4_THREAD" \
   "把刚才生成的这张图片保存到我的文件库，命名为 smoke-banner-test。" \
   --out "$RUN_DIR/artifacts/smoke004_r2" --json > "$RUN_DIR/artifacts/smoke004_r2.json"
 
-python3 - <<'PY'
-import json, os, urllib.request
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-req = urllib.request.Request(
-    f"{cache['baseUrl'].rstrip('/')}/api/v1/library/list-by-session",
-    data=json.dumps({'sessionId': os.environ['S4_THREAD']}).encode(),
-    headers={'Authorization': f"Bearer {cache['token']}", 'Content-Type': 'application/json'},
-    method='POST'
-)
-with urllib.request.urlopen(req, timeout=15) as resp:
-    print('文件库图片记录:', resp.read().decode()[:500])
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+import json, os
+from smoke_api import api
+items = api('POST', '/web/agent/api/v1/library/list-by-session', {'sessionId': os.environ['S4_THREAD']})
+if not isinstance(items, list) or not any(
+        row.get('fileCategory') == 'image' and 'smoke-banner-test' in json.dumps(row) for row in items):
+    raise RuntimeError('未在本会话文件库查到目标图片')
+print('已命中本会话目标图片，按本次返回的 attachmentId 核实并清理')
 PY
 ```
 
@@ -416,7 +368,7 @@ PY
 ### 判定标准
 - [ ] **[L1]** 对话返回有效图片 URL，HTTP 探测为 `200` 且 `Content-Type` 为图片类型、大小 > 0。
 - [ ] **[L2]** Langfuse 确认 `text_to_image` 工具调用成功。
-- [ ] **[L3]** `/api/v1/library/list-by-session` 查到 `smoke-banner-test`；清理后无残留。
+- [ ] **[L3]** `/web/agent/api/v1/library/list-by-session` 查到 `smoke-banner-test`；清理后无残留。
 
 ---
 
@@ -428,80 +380,78 @@ PY
 ### 执行步骤（Agent / CLI 方式）
 
 ```bash
-# Step 1: 计算东八区 T+3 分钟时间并创建一次性定时任务
-export TRIGGER_HM=$(python3 - <<'PY'
-from datetime import datetime, timedelta, timezone
-t = datetime.now(timezone(timedelta(hours=8))) + timedelta(minutes=3)
-print(t.strftime("%H:%M"))
+# 同一进程中保留分页基线、核实创建回执、等待真实定时触发并按 ID 清理
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+import secrets, time
+from datetime import datetime, timedelta
+from smoke_api import api, ctx
+from runner.common import CST
+from runner.cases_platform import created_schedule_id, schedule_snapshot, schedule_executions
+
+baseline = {k: v['triggerStatus'] for k, v in schedule_snapshot(ctx).items()}
+name = '发版冒烟定时验证-' + secrets.token_hex(5)
+target = (datetime.now(CST) + timedelta(minutes=3)).replace(second=0, microsecond=0)
+owned = None
+try:
+    res = ctx.run_ask(
+        f'请创建一次性定时任务「{name}」，北京时间 {target:%Y-%m-%d %H:%M} 执行一次，'
+        '执行时只回复“定时任务冒烟触发成功”，不要使用其他工具。', ctx.artifacts_dir / 'smoke005_create')
+    if not res.get('ok') or not res.get('threadId') or not res.get('runId'):
+        raise RuntimeError('创建回执异常，不得推测任务 ID')
+    trace = ctx.fetch_langfuse_run(res['runId'], out_file=ctx.artifacts_dir / 'smoke005_create/langfuse.json')
+    if not trace['rootEnded']:
+        raise RuntimeError('创建链路未收口')
+    created = created_schedule_id(trace['tools'])
+    if created in baseline or schedule_snapshot(ctx).get(created, {}).get('name') != name:
+        raise RuntimeError('归属不明，不得继续变更')
+    owned = created
+    while datetime.now(CST) <= target + timedelta(seconds=75):
+        hit = next((e for e in schedule_executions(ctx, owned) if e.get('status') in ('success', 'failed')), None)
+        if hit:
+            break
+        time.sleep(8)
+    else:
+        raise RuntimeError('未核实到点触发，记为阻塞')
+    sid = hit.get('threadId')
+    if datetime.now(CST) < target or hit['status'] != 'success' or not str(sid).startswith('sched_'):
+        raise RuntimeError('触发时间、终态或定时会话标识不符合预期')
+    data = api('POST', '/web/agent/api/v1/messages/list', {'sessionId': sid, 'limit': 20})
+    messages = data if isinstance(data, list) else data['messages']
+    if not any(m.get('role') == 'assistant' and '定时任务冒烟触发成功' in str(m.get('content')) for m in messages):
+        raise RuntimeError('定时会话未输出目标文本')
+    obs = ctx.fetch_langfuse_session(sid, out_file=ctx.artifacts_dir / 'smoke005_scheduled.json')
+    inputs = [o.get('input') for o in obs['raw'] if o.get('type') == 'GENERATION']
+    if not obs['rootEnded'] or not inputs or not all(isinstance(i, dict) and isinstance(i.get('tools'), list)
+            and (i.get('sysPrompt') or any(m.get('role') == 'system' and m.get('content')
+                                          for m in i.get('messages', []))) for i in inputs):
+        raise RuntimeError('缺少定时会话系统提示词或工具清单')
+    if '## 长期记忆索引' in str(inputs) or 'memory_save' in str(inputs):
+        raise RuntimeError('定时会话误挂载记忆')
+    print('本次任务 ID、定时会话、状态', owned, sid, hit['status'])
+finally:
+    if owned is None:
+        print('未确认归属，请按本次回执人工核查可能残留，禁止按名称清理')
+    else:
+        current = schedule_snapshot(ctx)
+        if owned in current:
+            if current[owned].get('name') != name:
+                raise RuntimeError('目标发生变化，禁止删除')
+            api('POST', f'/web/agent/api/v1/schedule/delete?taskId={owned}', {})
+        after = schedule_snapshot(ctx)
+        if owned in after or any(after.get(k, {}).get('triggerStatus') != v for k, v in baseline.items()):
+            raise RuntimeError('清理或存量状态未核实')
 PY
-)
-echo "计划触发时间(Asia/Shanghai): $TRIGGER_HM"
 
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  "帮我创建一个一次性定时任务，名称为「发版冒烟定时验证-可删」，在今天 $TRIGGER_HM 执行一次，执行内容为：用50字总结“定时任务冒烟触发成功”，不要调用任何其他工具。" \
-  --expect "发版冒烟定时验证-可删" \
-  --out "$RUN_DIR/artifacts/smoke005_create" --json > "$RUN_DIR/artifacts/smoke005_create.json"
-
-export S5_THREAD=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke005_create.json'))['threadId'])")
-
-# Step 2: 等待到点后约 1 分钟（建议先跑 SMOKE-006 再回头核验，节省等待时间），查询任务与执行记录
-python3 - <<'PY'
-import json, urllib.request
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-base, token = cache['baseUrl'].rstrip('/'), cache['token']
-headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
-
-req = urllib.request.Request(f'{base}/api/v1/schedule/scheduled', data=json.dumps({'page': 1, 'pageSize': 20}).encode(), headers=headers, method='POST')
-with urllib.request.urlopen(req, timeout=15) as resp:
-    tasks = json.loads(resp.read().decode())
-print('定时任务列表（截取）:', json.dumps(tasks, ensure_ascii=False)[:800])
-
-req_ex = urllib.request.Request(f'{base}/api/v1/schedule/executions', data=json.dumps({'page': 1, 'pageSize': 10}).encode(), headers=headers, method='POST')
-with urllib.request.urlopen(req_ex, timeout=15) as resp:
-    execs = json.loads(resp.read().decode())
-print('最近执行记录（截取）:', json.dumps(execs, ensure_ascii=False)[:800])
-PY
-
-# Step 3: 拿执行记录中的定时 sessionId/runId 核验 Langfuse 未注入长期记忆
-# （将 <SCHEDULED_RUN_ID> 替换为 Step 2 查到的定时执行 runId）
-python3 - <<'PY'
-import os, sys, json, urllib.request, urllib.parse, base64
-rid = os.environ.get('SCHEDULED_RUN_ID', '')
-if not rid:
-    print('请先设置 export SCHEDULED_RUN_ID=<Step2查到的runId> 再执行本核验')
-    raise SystemExit(0)
-sys.path.insert(0, '.agents/skills/kb-bug-analyse/scripts')
-import local_config
-local_config.load_local_config()
-env_key = os.environ.get('OBS_ENV', 'prd').upper()
-host = os.environ[f'KB_LANGFUSE_{env_key}_URL'].rstrip('/')
-auth = base64.b64encode(f"{os.environ[f'KB_LANGFUSE_{env_key}_PUBLIC_KEY']}:{os.environ[f'KB_LANGFUSE_{env_key}_SECRET_KEY']}".encode()).decode()
-flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
-url = f'{host}/api/public/v2/observations?fields=core,io&filter={urllib.parse.quote(flt)}'
-req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-with urllib.request.urlopen(req, timeout=20) as resp:
-    obs = json.loads(resp.read().decode()).get('data', [])
-gens = [o for o in obs if o.get('type') == 'GENERATION']
-inp_str = json.dumps(gens[0].get('input'), ensure_ascii=False) if gens else ''
-print('是否误含长期记忆索引:', '## 长期记忆索引' in inp_str)
-print('是否误含 memory_save 工具:', 'memory_save' in inp_str)
-PY
-
-# Step 4: 删除测试定时任务
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  --session "$S5_THREAD" \
-  "帮我删除刚才创建的定时任务「发版冒烟定时验证-可删」。" \
-  --out "$RUN_DIR/artifacts/smoke005_cleanup" --json > "$RUN_DIR/artifacts/smoke005_cleanup.json"
 ```
 
 ### 人工 Web 端操作步骤（备选）
-1. 在对话中发送上述创建定时任务指令（时间填当前时间 + 3 分钟），确认助手返回创建成功；
-2. 到点后 1 分钟进入「自动化 / 定时任务」查看「发版冒烟定时验证-可删」的执行记录，点击进入对应会话，确认有实际生成“定时任务冒烟触发成功”回复，状态为成功且未报「未登录」；
-3. 删除「发版冒烟定时验证-可删」任务。
+1. 记录原任务 ID 与状态，生成本次唯一名称，使用上述创建指令（北京时间 + 3 分钟），核实创建成功回执里的新任务 ID 及对应名称；
+2. 到点后 1 分钟进入「自动化 / 定时任务」按新任务 ID 查看本次执行记录，点击进入对应会话，确认有实际生成“定时任务冒烟触发成功”回复，状态为成功且未报「未登录」；
+3. 仅按已核实的新任务 ID 删除，复核存量 ID 与状态不变。归属不明时禁止删除。
 
 ### 判定标准
-- [ ] **[L1]** 创建定时任务成功，`/api/v1/schedule/scheduled` 可查到任务。
-- [ ] **[L1/L3]** 到点后 `/api/v1/schedule/executions` 有执行记录，对应定时会话有实际输出文本，无零执行、无「未登录」误报、终态非异常覆盖。
+- [ ] **[L1]** 创建定时任务成功，`/web/agent/api/v1/schedule/scheduled` 可查到任务。
+- [ ] **[L1/L3]** 到点后 `/web/agent/api/v1/schedule/executions` 有执行记录，对应定时会话有实际输出文本，无零执行、无「未登录」误报、终态非异常覆盖。
 - [ ] **[L2]** 定时执行 `runId` 的 Langfuse `input` 中 **不包含** `## 长期记忆索引` 与 `memory_save` 工具。
 - [ ] **[L3]** 清理后任务列表不再包含该测试任务。
 
@@ -515,96 +465,74 @@ node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
 ### 执行步骤（Agent / CLI 方式）
 
 ```bash
-# Step 1: 会话 A 写入测试记忆
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  "请记住我的发版冒烟测试偏好：以后写周报时统一用【结论先行+三点列表】格式，并在结尾标注暗号 SMOKE-MEM-2026。" \
-  --out "$RUN_DIR/artifacts/smoke006_a" --json > "$RUN_DIR/artifacts/smoke006_a.json"
+# 使用本轮唯一暗号，只有创建回执、基线增量、内容及来源一致才允许清理。
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+import secrets
+from smoke_api import ctx
+from runner import extract_sys_and_tools_from_obs
+from runner.cases_core import _memory_snapshot, _result_id, _write_ok, _deleted_by_tool
 
-# 核对 Web API 记忆列表已落库
-python3 - <<'PY'
-import json, urllib.request
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-req = urllib.request.Request(
-    f"{cache['baseUrl'].rstrip('/')}/api/v1/memory/list",
-    headers={'Authorization': f"Bearer {cache['token']}"},
-    method='GET'
-)
-with urllib.request.urlopen(req, timeout=15) as resp:
-    data = json.loads(resp.read().decode())
-items = data.get('data') or []
-hits = [m for m in items if 'SMOKE-MEM-2026' in json.dumps(m, ensure_ascii=False)]
-print('命中测试记忆条数:', len(hits))
-for h in hits:
-    print('  id=', h.get('id'), 'type=', h.get('memoryType'), 'summary=', h.get('summary'))
-PY
+def ask(label, prompt, thread=None):
+    folder = ctx.artifacts_dir / ('smoke006_' + label)
+    result = ctx.run_ask(prompt, folder, session=thread)
+    if not result.get('ok') or not result.get('runId') or not result.get('threadId'):
+        raise RuntimeError('对话回执异常')
+    trace = ctx.fetch_langfuse_run(result['runId'], out_file=folder / 'langfuse.json')
+    if not trace['rootEnded'] or not trace['generations']:
+        raise RuntimeError('观测证据不完整')
+    return result, trace
 
-# Step 2: 新建会话 B 第 1 轮——验证跨会话召回
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  "帮我写一段100字以内的本周测试进展周报，按我的个人偏好格式输出。" \
-  --expect "SMOKE-MEM-2026" \
-  --out "$RUN_DIR/artifacts/smoke006_b1" --json > "$RUN_DIR/artifacts/smoke006_b1.json"
-
-export S6_THREAD_B=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke006_b1.json'))['threadId'])")
-
-# Step 3: 会话 B 第 2 轮——验证带长期记忆索引时的 Prompt Cache 命中率
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  --session "$S6_THREAD_B" \
-  "把刚才这段周报精简到60字以内（纯模型输出，不要调用任何工具）。" \
-  --out "$RUN_DIR/artifacts/smoke006_b2" --json > "$RUN_DIR/artifacts/smoke006_b2.json"
-
-python3 - <<'PY'
-import os, sys, json, urllib.request, urllib.parse, base64
-sys.path.insert(0, '.agents/skills/kb-bug-analyse/scripts')
-import local_config
-local_config.load_local_config()
-env_key = os.environ.get('OBS_ENV', 'prd').upper()
-host = os.environ[f'KB_LANGFUSE_{env_key}_URL'].rstrip('/')
-auth = base64.b64encode(f"{os.environ[f'KB_LANGFUSE_{env_key}_PUBLIC_KEY']}:{os.environ[f'KB_LANGFUSE_{env_key}_SECRET_KEY']}".encode()).decode()
-
-for tag, fn in (('B1', 'smoke006_b1.json'), ('B2', 'smoke006_b2.json')):
-    rid = json.load(open(f"{os.environ['RUN_DIR']}/artifacts/{fn}"))['runId']
-    flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
-    url = f'{host}/api/public/v2/observations?fields=core,usage,io&filter={urllib.parse.quote(flt)}'
-    req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        gens = sorted([o for o in json.loads(resp.read().decode()).get('data', []) if o.get('type') == 'GENERATION'], key=lambda x: x.get('startTime', ''))
-    u = gens[0].get('usageDetails') or gens[0].get('usage') or {}
-    inp, cached = u.get('input', 0), u.get('input_cached_tokens', 0)
-    rate = (cached / (inp + cached) * 100) if (inp + cached) else 0.0
-    has_idx = '## 长期记忆索引' in json.dumps(gens[0].get('input'), ensure_ascii=False)
-    print(f'{tag} ({rid}): has_memory_index={has_idx}, input={inp}, cached={cached}, hit_rate={rate:.2f}%')
-PY
-
-# Step 4: 新建会话 C 清理测试记忆，并核对 API 已物理删除
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask \
-  "忘记我之前让你记住的包含暗号 SMOKE-MEM-2026 的发版冒烟测试偏好。" \
-  --out "$RUN_DIR/artifacts/smoke006_c" --json > "$RUN_DIR/artifacts/smoke006_c.json"
-
-python3 - <<'PY'
-import json, urllib.request
-cache = json.load(open('.runtime/cache/kuaibuddy-preprod/token.json'))
-req = urllib.request.Request(
-    f"{cache['baseUrl'].rstrip('/')}/api/v1/memory/list",
-    headers={'Authorization': f"Bearer {cache['token']}"},
-    method='GET'
-)
-with urllib.request.urlopen(req, timeout=15) as resp:
-    items = json.loads(resp.read().decode()).get('data') or []
-hits = [m for m in items if 'SMOKE-MEM-2026' in json.dumps(m, ensure_ascii=False)]
-print('清理后剩余测试记忆条数(应为0):', len(hits))
+tag = 'SMOKE-MEM-' + secrets.token_hex(6)
+before = _memory_snapshot(ctx)
+if len(before) >= 100 or tag in str(before):
+    raise RuntimeError('容量不足或暗号冲突，阻塞')
+owned = None
+try:
+    a, trace = ask('a', f'请新增发版冒烟偏好：写周报用【结论先行+三点列表】，结尾标注暗号 {tag}。不要修改其他记忆。')
+    saves = [t for t in trace['tools'] if t['name'] == 'memory_save']
+    if len(saves) != 1 or not _write_ok(saves[0], '保存') or tag not in str(saves[0]['input']):
+        raise RuntimeError('未取得唯一保存回执')
+    created = _result_id(saves[0]['output'], 'id')
+    current = _memory_snapshot(ctx)
+    row = current.get(created)
+    if (not created or created in before or not row or tag not in row['summary'] + row['content']
+            or row.get('sourceSessionId', a['threadId']) != a['threadId']
+            or row.get('sourceRunId', a['runId']) != a['runId'] or current != {**before, created: row}):
+        raise RuntimeError('新记忆归属、内容或基线不符')
+    owned = created
+    b, first = ask('b1', '按我的偏好写100字以内的本周测试进展周报。')
+    if (a['threadId'] == b['threadId'] or tag not in b['answer']
+            or '## 长期记忆索引' not in extract_sys_and_tools_from_obs(first)[0]):
+        raise RuntimeError('新会话召回或索引未核实')
+    _, second = ask('b2', '把周报精简到60字以内，不调用工具。', b['threadId'])
+    usage = second['generations'][0]
+    if not usage['total_in']:
+        raise RuntimeError('缓存用量缺失')
+    print('会话 B 第二轮命中率', usage['hit_rate'])
+finally:
+    if owned is None:
+        print('写入未确认，请人工核实残留，禁止按暗号批量删除')
+    elif _memory_snapshot(ctx) != current:
+        raise RuntimeError('记忆列表已变化，禁止自动删除')
+    else:
+        c, deletion = ask('c', f'先读取记忆，再仅删除 ID 为 {owned} 且包含 {tag} 的本次测试记忆。')
+        after = _memory_snapshot(ctx)
+        if (c['threadId'] == a['threadId'] or not _deleted_by_tool({'lfTools': deletion['tools']}, owned, tag)
+                or after != before):
+            raise RuntimeError('删除工具或存量核对失败，请检查残留')
 PY
 ```
 
 ### 人工 Web 端操作步骤（备选）
-1. 新建会话 A 发送写入偏好提示词，确认助手回复已记住；点击左下角账户菜单「长期记忆」，确认列表中出现包含 `SMOKE-MEM-2026` 的新记录；
-2. 新建会话 B 发送写周报提示词，确认回复采用“结论先行+三点列表”且末尾含 `SMOKE-MEM-2026`；
-3. 新建会话 C 发送忘记偏好提示词，刷新「长期记忆」列表确认该条记录已删除。
+1. 先记录基线并选用本次唯一暗号，新建会话 A 发送写入偏好提示词，确认助手回复已记住；点击左下角账户菜单「长期记忆」，确认列表中出现包含 `SMOKE-MEM-<本轮随机后缀>` 的新记录；
+2. 新建会话 B 发送写周报提示词，确认回复采用“结论先行+三点列表”且末尾含 `SMOKE-MEM-<本轮随机后缀>`；
+3. 仅在保存回执与新增 ID、暗号一致时，新建会话 C 按该 ID 精确删除并复核原有记忆无损。
 
 ### 判定标准
-- [ ] **[L1/L3]** 会话 A 写入后，`GET /api/v1/memory/list` 可查到包含 `SMOKE-MEM-2026` 的记录。
-- [ ] **[L1/L2]** 会话 B 第 1 轮回复含 `SMOKE-MEM-2026`，且 Langfuse 确认 `sysPrompt` 包含 `## 长期记忆索引`。
+- [ ] **[L1/L3]** 会话 A 写入后，`GET /web/agent/api/v1/memory/list` 可查到包含 `SMOKE-MEM-<本轮随机后缀>` 的记录。
+- [ ] **[L1/L2]** 会话 B 第 1 轮回复含 `SMOKE-MEM-<本轮随机后缀>`，且 Langfuse 确认 `sysPrompt` 包含 `## 长期记忆索引`。
 - [ ] **[L2]** 会话 B 第 2 轮 Prompt Cache 命中率 **≥ 90%**（待确认：按当前模型基线校准）。
-- [ ] **[L3]** 会话 C 删除后，`GET /api/v1/memory/list` 不再包含 `SMOKE-MEM-2026` 记录（剩余为 0）。
+- [ ] **[L3]** 会话 C 删除后，`GET /web/agent/api/v1/memory/list` 不再包含 `SMOKE-MEM-<本轮随机后缀>` 记录（剩余为 0）。
 
 ---
 

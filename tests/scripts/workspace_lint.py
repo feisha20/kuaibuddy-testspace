@@ -195,72 +195,118 @@ def check_git_hygiene(root: Path) -> dict[str, Any]:
     }
 
 
+CANDIDATE_FILE = "知识沉淀候选.md"
+CANDIDATE_STATUSES = ("待验证", "待确认", "已采纳", "不采纳")
+
+
+def _candidate_lines(path: Path):
+    """忽略代码块内的示例标题、状态。"""
+    fence = ""
+    for number, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+        elif line.startswith(("```", "~~~")):
+            fence = line[:3]
+        elif line:
+            yield number, line
+
+
+def _standard_candidates(path: Path):
+    """以二级标题划分条目，只从该条目的状态字段取值。"""
+    title, number, statuses = "", 0, []
+    for lineno, line in _candidate_lines(path):
+        if re.match(r"^#{1,2}\s", line):
+            if title:
+                yield number, title, statuses[0] if len(statuses) == 1 else ""
+            header = re.fullmatch(r"##\s+候选[：:]\s*(.+)", line)
+            title, number, statuses = header[1] if header else "", lineno, []
+        elif title:
+            field = re.match(r"^(?:[-*]\s*)?状态[：:]\s*([^；;\s]*)", line)
+            if field:
+                statuses.append(field[1])
+    if title:
+        yield number, title, statuses[0] if len(statuses) == 1 else ""
+
+
+def _legacy_candidates(path: Path):
+    """无标准文件时兼容旧结果中的逐条摘要与行内写法。"""
+    in_section = False
+    previous = None
+    for lineno, line in _candidate_lines(path):
+        if re.match(r"^#{1,6}\s", line):
+            if previous:
+                yield previous
+                previous = None
+            in_section = "知识候选" in line or "候选知识" in line
+            continue
+        text = re.sub(r"^[-*]\s*", "", line)
+        inline = re.match(r"^(?:知识候选|候选知识)[：:]\s*(.*)", text)
+        if inline:
+            text = inline[1]
+        elif not in_section:
+            continue
+        if not text or CANDIDATE_FILE in text or re.match(
+            r"^(?:无候选|暂无候选|无新增|无额外候选|暂无待沉淀|暂无经复核的新增长期知识|无（|(?:无|暂无|略)[。；;]?$)", text
+        ):
+            continue
+        status = re.search(r"待验证|待确认|已采纳|不采纳", text)
+        if text.startswith(("状态：", "状态:")) and previous:
+            previous = (previous[0], previous[1], status[0] if status else "")
+        else:
+            if previous:
+                yield previous
+            previous = (lineno, text, status[0] if status else "旧格式未标状态")
+    if previous:
+        yield previous
+
+
 def collect_candidates(root: Path) -> dict[str, Any]:
-    """只读扫描 .runtime/ 下的 result.md 与候选记录文件，提取待确认候选摘要。"""
+    """只读汇总规范候选，绝不跟随结果正文中的链接或文件系统软链接。"""
     runtime_dir = root / ".runtime"
-    if not runtime_dir.is_dir():
-        return {"ok": True, "runsScanned": 0, "pendingCount": 0, "items": []}
-
+    pending_items = []
+    invalid = []
+    counts = dict.fromkeys(CANDIDATE_STATUSES, 0)
     runs_scanned = 0
-    pending_items: list[dict[str, str]] = []
-    scan_bases = [runtime_dir / sub for sub in ("tasks", "requests", "scratch") if (runtime_dir / sub).is_dir()]
-
-    for base in scan_bases:
+    for sub in ("tasks", "requests", "scratch"):
+        base = runtime_dir / sub
+        if runtime_dir.is_symlink() or base.is_symlink() or not base.is_dir():
+            continue
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             dirnames.sort()
-            if "result.md" not in filenames:
+            run = Path(dirpath)
+            result = run / "result.md"
+            candidate = run / "artifacts" / CANDIDATE_FILE
+            if sub == "scratch" and CANDIDATE_FILE in filenames and run.name != "artifacts":
+                candidate = run / CANDIDATE_FILE
+            if candidate.parent.is_symlink() or candidate.is_symlink() or result.is_symlink():
+                continue
+            if candidate.is_file():
+                source = candidate
+                entries = _standard_candidates(candidate)
+            elif result.is_file():
+                source = result
+                entries = _legacy_candidates(result)
+            else:
                 continue
             runs_scanned += 1
-            res_path = Path(dirpath) / "result.md"
-            text = res_path.read_text(encoding="utf-8", errors="replace")
-            rel_res = str(res_path.relative_to(root))
-
-            # 解析“知识候选”小节或含候选条目行
-            in_cand_sec = False
-            cand_lines: list[str] = []
-            for raw in text.splitlines():
-                s = raw.strip()
-                if re.match(r"^#{1,4}\s*.*知识候选", s):
-                    in_cand_sec = True
+            for line, title, status in entries:
+                item = {
+                    "resultPath": str((result if result.is_file() else source).relative_to(root)),
+                    "sourcePath": str(source.relative_to(root)), "line": line,
+                    "preview": title[:120], "status": status,
+                }
+                if status in counts:
+                    counts[status] += 1
+                elif source == candidate or not status:
+                    invalid.append(item)
                     continue
-                if in_cand_sec and re.match(r"^#{1,4}\s+", s):
-                    break
-                if in_cand_sec and s:
-                    cand_lines.append(s)
-
-            if not cand_lines:
-                for raw in text.splitlines():
-                    s = raw.strip()
-                    if ("知识候选" in s or "候选知识" in s) and not s.startswith("#"):
-                        cand_lines.append(s)
-
-            joined = "\n".join(cand_lines)
-            no_candidate_markers = (
-                "无候选",
-                "暂无候选",
-                "无新增",
-                "无额外候选",
-                "暂无待沉淀",
-                "暂无经复核的新增长期知识",
-                "知识候选：无",
-                "知识候选: 无",
-                "无（",
-            )
-            cleaned_single = re.sub(r"^[-*]\s*", "", joined).strip().rstrip("。；;")
-            if (
-                not joined
-                or cleaned_single in ("无", "暂无", "略")
-                or any(marker in joined for marker in no_candidate_markers)
-            ):
-                continue
-            preview = cand_lines[0][:120]
-            pending_items.append({"resultPath": rel_res, "preview": preview})
-
+                if status not in ("已采纳", "不采纳"):
+                    pending_items.append(item)
     return {
-        "ok": True,
-        "runsScanned": runs_scanned,
-        "pendingCount": len(pending_items),
-        "items": pending_items,
+        "ok": not invalid, "runsScanned": runs_scanned, "statusCounts": counts,
+        "pendingCount": len(pending_items), "items": pending_items, "invalid": invalid,
     }
 
 
@@ -360,9 +406,11 @@ def _print_human_report(payload: dict[str, Any]) -> None:
             print(f"  - {v['path']} ({v['reason']})")
     if "candidates" in payload:
         cd = payload["candidates"]
-        print(f"[candidates] 只读扫描 {cd['runsScanned']} 个 Run result.md，待关注候选 {cd['pendingCount']} 项")
+        print(f"[candidates] 只读扫描 {cd['runsScanned']} 个运行目录，待关注候选 {cd['pendingCount']} 项")
         for it in cd["items"]:
-            print(f"  - {it['resultPath']}: {it['preview']}")
+            print(f"  - {it['sourcePath']}:{it['line']} [{it['status']}] {it['preview']}")
+        for it in cd["invalid"]:
+            print(f"  - {it['sourcePath']}:{it['line']} [状态需核实] {it['preview']}")
     if "runtimeStats" in payload:
         rs = payload["runtimeStats"]
         print(

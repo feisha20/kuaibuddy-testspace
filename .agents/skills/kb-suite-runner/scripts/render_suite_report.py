@@ -6,12 +6,14 @@
   python3 .agents/skills/kb-suite-runner/scripts/render_suite_report.py --preview-suite --out .runtime/.../suite-view.html
   python3 .agents/skills/kb-suite-runner/scripts/render_suite_report.py --data report-data.json --out .runtime/.../report.html
   python3 .agents/skills/kb-suite-runner/scripts/render_suite_report.py --data run1.json --data run2.json --out merged-report.html
+  python3 .agents/skills/kb-suite-runner/scripts/render_suite_report.py --compare-envs --data test.json --data preprod.json --out comparison.html
   python3 .agents/skills/kb-suite-runner/scripts/render_suite_report.py --data report-data.json --validate-only
 """
 
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -377,13 +379,16 @@ def parse_suite_catalog(suite_path: Path = DEFAULT_SUITE) -> dict:
 
     return {
         "suiteId": "KB-SUITE-001",
+        "suiteVersion": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "source": suite_rel,
         "domains": [domains_by_id[did] for did in domain_order],
         "cases": catalog_cases,
     }
 
 
-def validate_payload(data: object, source_label: str = "input", catalog: dict | None = None) -> dict:
+def validate_payload(
+    data: object, source_label: str = "input", catalog: dict | None = None, *, allow_comparison: bool = False,
+) -> dict:
     """校验单份 report-data.json 是否满足 schemaVersion 与动态目录约束。"""
     if not isinstance(data, dict):
         raise ValidationError(f"[{source_label}] 根节点必须是 JSON 对象")
@@ -391,6 +396,20 @@ def validate_payload(data: object, source_label: str = "input", catalog: dict | 
         raise ValidationError(
             f"[{source_label}] schemaVersion 必须为 {SCHEMA_VERSION!r}，实际为 {data.get('schemaVersion')!r}"
         )
+
+    if type(data.get("isPlaceholderDemo")) is not bool:
+        raise ValidationError(f"[{source_label}] isPlaceholderDemo 必须明确为 true 或 false")
+    active_catalog = catalog if catalog is not None else parse_suite_catalog(DEFAULT_SUITE)
+    if "environmentReports" in data:
+        # 只在回读本次生成的多环境 HTML 时允许比较结构，外部输入必须逐份过门禁。
+        reports = data["environmentReports"]
+        if not allow_comparison or not isinstance(reports, list):
+            raise ValidationError(f"[{source_label}] 不接受预先组装的跨环境报告，请逐份传入 --data")
+        for report in reports:
+            validate_payload(report, source_label, catalog=active_catalog)
+        if merge_payloads(reports, compare_envs=True) != data:
+            raise ValidationError(f"[{source_label}] 比较数据与各环境实测结果不一致")
+        return data
 
     meta = data.get("meta")
     if not isinstance(meta, dict):
@@ -400,7 +419,13 @@ def validate_payload(data: object, source_label: str = "input", catalog: dict | 
         if not isinstance(val, str) or not val.strip():
             raise ValidationError(f"[{source_label}] meta.{field} 必须是非空字符串")
 
-    active_catalog = catalog if catalog is not None else parse_suite_catalog(DEFAULT_SUITE)
+    if meta["suiteId"] != active_catalog["suiteId"]:
+        raise ValidationError(f"[{source_label}] meta.suiteId 与测试集不一致")
+    if "suiteVersion" in meta and meta["suiteVersion"] != active_catalog["suiteVersion"]:
+        raise ValidationError(f"[{source_label}] meta.suiteVersion 与当前测试集不一致，请用对应版本的 --suite")
+    if meta["env"] not in ("test", "preprod", "prod"):
+        raise ValidationError(f"[{source_label}] meta.env 必须是 test、preprod 或 prod")
+    sources = _source_run_ids(meta)
     valid_case_ids = {c["id"] for c in active_catalog["cases"]}
 
     cases = data.get("cases")
@@ -420,6 +445,14 @@ def validate_payload(data: object, source_label: str = "input", catalog: dict | 
         if cid in seen_ids:
             raise ValidationError(f"[{source_label}] cases 中存在重复用例 ID: {cid}")
         seen_ids.add(cid)
+        if case.get("sourceRunId", meta["runId"]) not in sources:
+            raise ValidationError(f"[{source_label}] {cid}.sourceRunId 与来源 Run 不一致")
+        cleanup = case.get("cleanup")
+        if cleanup is not None and (
+            not isinstance(cleanup, dict) or not isinstance(cleanup.get("status"), str)
+            or cleanup["status"] not in CLEANUP_SEVERITY
+        ):
+            raise ValidationError(f"[{source_label}] {cid}.cleanup.status 无效")
 
         st = case.get("status")
         if st not in VALID_STATUSES:
@@ -494,11 +527,68 @@ def validate_payload(data: object, source_label: str = "input", catalog: dict | 
     return data
 
 
-def merge_payloads(payloads: list[dict]) -> dict:
-    """将多份校验通过的报告 JSON 合并为统一视角；同一 Case 后传入覆盖先传入。"""
+def _source_run_ids(meta: dict) -> list[str]:
+    """单次报告取本次 Run，合并报告保留原始 Run 列表。"""
+    ids = meta.get("sourceRunIds", [meta.get("runId")])
+    if (
+        not isinstance(ids, list) or not ids
+        or not all(isinstance(i, str) and i.strip() and " + " not in i for i in ids)
+        or len(set(ids)) != len(ids) or " + ".join(ids) != meta.get("runId")
+    ):
+        raise ValidationError("来源 Run 列表必须非空且唯一，并与 meta.runId 对应")
+    return ids
+
+
+def _cleanup_status(report: dict) -> str:
+    """取报告与实际用例中最严重的清理状态，缺少清理记录按未核验处理。"""
+    statuses = [report["meta"].get("cleanupStatus")]
+    statuses.extend(
+        (c.get("cleanup") or {}).get("status") for c in report["cases"] if c["status"] != "not_run"
+    )
+    return max((s if s in CLEANUP_SEVERITY else "unknown" for s in statuses), key=CLEANUP_SEVERITY.get)
+
+
+def merge_payloads(payloads: list[dict], *, compare_envs: bool = False) -> dict:
+    """仅合并相同版本、环境和数据类型的报告。跨环境比较按列保留独立结果。"""
+    if not payloads:
+        raise ValidationError("至少需要一份报告")
+    groups: dict[str, list[dict]] = {}
+    first = payloads[0]
+    for p in payloads:
+        if "environmentReports" in p or p.get("schemaVersion") != SCHEMA_VERSION:
+            raise ValidationError("只支持独立的当前版本报告")
+        if type(p.get("isPlaceholderDemo")) is not bool or p["isPlaceholderDemo"] != first["isPlaceholderDemo"]:
+            raise ValidationError("须明确区分实测和演示数据，禁止混合")
+        m = p.get("meta") or {}
+        if len(payloads) > 1 and (
+            not m.get("suiteId") or m["suiteId"] != first["meta"]["suiteId"]
+            or not m.get("suiteVersion") or m["suiteVersion"] != first["meta"]["suiteVersion"]
+        ):
+            raise ValidationError("多份报告必须具有相同且明确的 meta.suiteId 和 meta.suiteVersion")
+        if m.get("env") not in ("test", "preprod", "prod"):
+            raise ValidationError("目标环境无效")
+        groups.setdefault(m["env"], []).append(p)
+
+    if compare_envs:
+        if len(groups) < 2 or first["isPlaceholderDemo"]:
+            raise ValidationError("--compare-envs 仅用于至少两个环境的实测结果")
+        return {
+            "schemaVersion": SCHEMA_VERSION,
+            "isPlaceholderDemo": False,
+            "cases": [],
+            "environmentReports": [merge_payloads(group) for group in groups.values()],
+        }
+    if len(groups) > 1:
+        raise ValidationError("禁止跨环境合并，使用 --compare-envs 分栏比较")
+
+    source_ids = [rid for p in payloads for rid in _source_run_ids(p["meta"])]
+    if len(set(source_ids)) != len(source_ids):
+        raise ValidationError("同一环境下的 Run 重复，无法重复计入指标")
     if len(payloads) == 1:
-        merged = json.loads(json.dumps(payloads[0], ensure_ascii=False))
-        merged.setdefault("isPlaceholderDemo", False)
+        merged = deepcopy(first)
+        merged["meta"]["cleanupStatus"] = _cleanup_status(merged)
+        for c in merged["cases"]:
+            c.setdefault("sourceRunId", merged["meta"]["runId"])
         return merged
 
     merged_meta: dict = {}
@@ -533,12 +623,12 @@ def merge_payloads(payloads: list[dict]) -> dict:
         ms = str(m.get("modelSummary") or "").strip()
         if ms and ms not in models_seen:
             models_seen.append(ms)
-        cs = str(m.get("cleanupStatus") or "").strip()
-        if cs and (worst_cleanup is None or CLEANUP_SEVERITY.get(cs, 2) > CLEANUP_SEVERITY.get(worst_cleanup, 2)):
+        cs = _cleanup_status(p)
+        if worst_cleanup is None or CLEANUP_SEVERITY[cs] > CLEANUP_SEVERITY[worst_cleanup]:
             worst_cleanup = cs
         cn = str(m.get("cleanupNote") or "").strip()
-        if cn and cn not in cleanup_notes_seen:
-            cleanup_notes_seen.append(cn)
+        if cn:
+            cleanup_notes_seen.append(f"[{m['runId']}] {cn}")
 
         cfg = p.get("envConfig")
         if isinstance(cfg, dict):
@@ -551,16 +641,18 @@ def merge_payloads(payloads: list[dict]) -> dict:
                     merged_env_cfg[ck] = cv
 
         for c in p.get("cases") or []:
-            cases_by_id[c["id"]] = c
+            cases_by_id[c["id"]] = {**c, "sourceRunId": c.get("sourceRunId", m["runId"])}
         notes = p.get("notes") or {}
         for nk in notes_merged:
             for line in notes.get(nk) or []:
-                if isinstance(line, str) and line not in notes_merged[nk]:
-                    notes_merged[nk].append(line)
+                if isinstance(line, str):
+                    notes_merged[nk].append(f"[{m['runId']}] {line}")
 
-    merged_meta["runId"] = " + ".join(
-        dict.fromkeys(str((p.get("meta") or {}).get("runId") or "") for p in payloads if (p.get("meta") or {}).get("runId"))
-    )
+    merged_meta["runId"] = " + ".join(source_ids)
+    merged_meta["sourceRunIds"] = source_ids
+    # 累计消耗、时长和清理包含被复测覆盖的 Run，避免把最后一轮时间/评审结论给整份汇总。
+    for key in ("startedAt", "finishedAt", "releaseReady", "businessPassed", "gatesPassed"):
+        merged_meta.pop(key, None)
     if has_points:
         merged_meta["pointsConsumed"] = round(total_points, 4)
     merged_meta.pop("pointsBefore", None)
@@ -581,7 +673,7 @@ def merge_payloads(payloads: list[dict]) -> dict:
     # 多份 Run 合并后不沿用单份 aiSummary，交由前端根据合并全集自动重新归纳
     out = {
         "schemaVersion": SCHEMA_VERSION,
-        "isPlaceholderDemo": all(bool(p.get("isPlaceholderDemo")) for p in payloads),
+        "isPlaceholderDemo": first["isPlaceholderDemo"],
         "meta": merged_meta,
         "cases": ordered_cases,
         "notes": notes_merged,
@@ -618,6 +710,7 @@ def build_suite_preview_payload(catalog: dict) -> dict:
         "isPlaceholderDemo": False,
         "meta": {
             "suiteId": catalog.get("suiteId") or "KB-SUITE-001",
+            "suiteVersion": catalog["suiteVersion"],
             "taskId": "无（测试集目录视图）",
             "runId": "SUITE-CATALOG-VIEW",
             "env": "preprod",
@@ -659,7 +752,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--validate-only",
         action="store_true",
-        help="仅校验 JSON 数据格式与测试集自洽性，不写 HTML 输出文件",
+        help="仅检查报告门禁与合并条件，不写 HTML 输出文件",
+    )
+    parser.add_argument(
+        "--compare-envs",
+        action="store_true",
+        help="按环境分栏比较同版本实测报告，不汇总不同环境的数据",
     )
     parser.add_argument(
         "--check-suite",
@@ -745,42 +843,11 @@ def main(argv: list[str] | None = None) -> int:
         print("[render_suite_report] 错误：非 --validate-only 模式下必须提供 --out", file=sys.stderr)
         return 2
 
-    payloads: list[dict] = []
-    for raw_path in args.data:
-        path = Path(raw_path)
-        if not path.is_file():
-            print(f"[render_suite_report] 错误：找不到数据文件 {path}", file=sys.stderr)
-            return 2
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            payloads.append(validate_payload(doc, str(path), catalog=catalog))
-        except (json.JSONDecodeError, ValidationError) as exc:
-            print(f"[render_suite_report] 校验失败：{exc}", file=sys.stderr)
-            return 1
+    # 两个 CLI 共用门禁，避免从底层渲染入口绕过外发脱敏与证据核验。
+    from suite_helper import cmd_check_and_render
 
-    merged = merge_payloads(payloads)
-    executed = sum(1 for c in merged["cases"] if c.get("status") != "not_run")
-    print(f"[render_suite_report] 校验通过：共 {len(merged['cases'])} 条用例记录（已执行 {executed} 项）")
-
-    if args.validate_only:
-        return 0
-
-    tpl_path = Path(args.template)
-    if not tpl_path.is_file():
-        print(f"[render_suite_report] 错误：找不到模板文件 {tpl_path}", file=sys.stderr)
-        return 2
-
-    try:
-        rendered = render_html(tpl_path.read_text(encoding="utf-8"), merged, catalog=catalog)
-    except ValueError as exc:
-        print(f"[render_suite_report] 渲染失败：{exc}", file=sys.stderr)
-        return 2
-
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered, encoding="utf-8")
-    print(f"[render_suite_report] 已生成报告：{out_path} ({len(rendered)} chars)")
-    return 0
+    args.check_only = args.validate_only
+    return cmd_check_and_render(args)
 
 
 if __name__ == "__main__":

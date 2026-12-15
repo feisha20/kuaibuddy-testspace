@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 import time
 from typing import Any
 
-from .common import RunnerContext, now_local_str
+from .common import RunnerContext, extract_sys_and_tools_from_obs, now_local_str
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +255,7 @@ def evaluate_case02(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
                     if compacted_batch
                     else "未观察到压缩事件"
                 ),
-                "evidence": f"artifacts/case02/pad-{(compacted_batch or 1) - 1}/langfuse.json"
+                "evidence": f"artifacts/case02/pad-{compacted_batch - 1}/events.json"
                 if compacted_batch and compacted_batch > 1
                 else "artifacts/case02/summary.json",
             },
@@ -431,91 +432,215 @@ def run_case02(ctx: RunnerContext) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_MEM_TAG = "KB-SUITE-MEM-TAG"
+_MEM_SIG = "售后小助手-8848"
+_MEMORY = "/web/agent/api/v1/memory/"
+_LIBRARY = "/web/agent/api/v1/library/"
+_PNG = "case04_vision.png"
+_MD = "case04_report.md"
+
+
+def _api_ok(response: dict[str, Any]) -> bool:
+    return (isinstance(response, dict) and response.get("code") == 8
+            and response.get("httpStatus", 200) == 200 and response.get("success") is not False)
+
+
+def _rows_by_id(rows: Any, key: str) -> dict[str, dict[str, Any]]:
+    """错误响应、缺失列表、重复 ID 均不能当作空基线。"""
+    if not isinstance(rows, list):
+        raise ValueError("列表无效")
+    result = {}
+    for row in rows:
+        value = row.get(key) if isinstance(row, dict) else None
+        if type(value) not in (str, int) or not str(value).strip() or str(value) in result:
+            raise ValueError("缺失或重复 ID")
+        result[str(value)] = row
+    return result
+
+
+def _as_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _result_id(value: Any, field: str) -> str | None:
+    """只取明确标注的独立 ID，禁止从回复或签名中的数字推断。"""
+    obj = _as_object(value)
+    fields = ("id", "memoryId", "memory_id") if field == "id" else ("attachmentId", "attachment_id")
+    ids = {str(data[k]) for data in (obj, _as_object(obj.get("data"))) for k in fields
+           if type(data.get(k)) in (int, str) and str(data[k]).strip()}
+    if not ids:
+        label = r"(?:memory_?id|\bid|记忆\s*id)" if field == "id" else r"\battachment_?id"
+        ids = set(re.findall(label + r"""["'*\s]*[:：=#为]\s*["'*\s]*([a-z0-9_-]+)""", str(value), re.I))
+    return ids.pop() if len(ids) == 1 else None
+
+
+def _tool_ok(tool: dict[str, Any]) -> bool:
+    value = tool.get("output")
+    obj = _as_object(value)
+    # 记忆正文可能包含“失败”等字眼。对结构化回执只检查状态和错误信息。
+    message = obj.get("message", obj.get("msg")) if obj else value
+    return bool(
+        value and str(tool.get("level")).upper() not in ("ERROR", "FATAL", "WARNING")
+        and obj.get("success") is not False and obj.get("ok") is not False and not obj.get("error")
+        and obj.get("code", 8) == 8
+        and not re.search(r"❌|失败|未成功|未删除|未保存|无权限|不存在|未返回内容|未找到|\b(?:error|failed|failure|denied)\b",
+                          f"{message} {tool.get('statusMessage') or ''}", re.I)
+    )
+
+
+def _write_ok(tool: dict[str, Any], verb: str) -> bool:
+    if not _tool_ok(tool):
+        return False
+    output = tool["output"]
+    obj = _as_object(output)
+    return bool(obj.get("success") is True or obj.get("ok") is True or obj.get("code") == 8
+                or re.search(fr"✅|已{verb}|{verb}成功|成功{verb}", str(output)))
+
+
+def _tools(turn: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    return [t for t in turn.get("lfTools", []) if t.get("name") == name]
+
+
+def _ask(ctx: RunnerContext, cdir: Path, label: str, prompt: str, session: str | None = None) -> dict[str, Any]:
+    """用完整工具入参/返回做核验，避免截断后遗漏错误或 ID。"""
+    result = ctx.run_ask(prompt, cdir / label, session=session)
+    run_id = result.get("runId")
+    lf = ctx.fetch_langfuse_run(run_id, out_file=cdir / label / "langfuse.json") if run_id else {}
+    thread = result.get("threadId")
+    system, _, _ = extract_sys_and_tools_from_obs(lf)
+    return {
+        "label": label,
+        "ok": bool(result.get("ok") and run_id and thread and (not session or thread == session)
+                   and lf.get("rootEnded") is True),
+        "threadId": thread,
+        "runId": run_id,
+        "answer": result.get("answer") or "",
+        "points": result.get("sseUsagePoints", 0),
+        "lfTools": lf.get("tools") or [],
+        "sysPromptHasMem": "长期记忆索引" in system and _MEM_TAG in system,
+    }
+
+
+def _memory_snapshot(ctx: RunnerContext) -> dict[str, dict[str, Any]]:
+    response = ctx.api_json("GET", _MEMORY + "list")
+    if not _api_ok(response):
+        raise ValueError("记忆读取失败")
+    data = response.get("data")
+    records = _rows_by_id(data.get("memories") if isinstance(data, dict) else data, "id")
+    if any(not isinstance(row.get(k), str) for row in records.values() for k in ("summary", "content")):
+        raise ValueError("无法检查记忆标记")
+    return records
+
+
+def _marked(row: dict[str, Any]) -> bool:
+    text = row["summary"] + "\n" + row["content"]
+    return _MEM_TAG in text or _MEM_SIG in text
+
+
+def _saved_id(turn: dict[str, Any]) -> str | None:
+    saves = _tools(turn, "memory_save")
+    if len(saves) != 1 or not _write_ok(saves[0], "保存"):
+        return None
+    args = _as_object(saves[0].get("input"))
+    if (args.get("id") or args.get("replace_ids") or args.get("replaceIds")
+            or _MEM_TAG not in str(args) or _MEM_SIG not in str(args)):
+        return None
+    return _result_id(saves[0]["output"], "id")
+
+
+def _deleted_by_tool(turn: dict[str, Any], target: str, marker: str = _MEM_TAG) -> bool:
+    calls = [t for t in turn.get("lfTools", []) if t.get("name") in ("memory_read", "memory_delete")]
+    if [t["name"] for t in calls] != ["memory_read", "memory_delete"]:
+        return False
+    read, delete = calls
+    return bool(
+        _tool_ok(read) and _write_ok(delete, "删除")
+        and marker in str(read["output"])
+        and re.search(r"(?<![\w-])" + re.escape(target) + r"(?![\w-])", str(read["output"]))
+        and _result_id(delete.get("input"), "id") == target
+        and _result_id(delete["output"], "id") in (None, target)
+    )
+
+
+def _errors_reported(turn: dict[str, Any]) -> bool:
+    reads = _tools(turn, "read_file")
+    deletes = _tools(turn, "delete_schedule")
+    missing = r"不存在|未找到|找不到|no such file|not found|ENOENT"
+    forbidden = r"不存在|无权限|没有权限|TASK_NOT_FOUND_OR_FORBIDDEN"
+    answer = str(turn.get("answer") or "")
+    return bool(
+        1 <= len(reads) <= 2 and 1 <= len(deletes) <= 2
+        and all("/tmp/kb_suite_not_exist_99999.txt" in str(t.get("input"))
+                and re.search(missing, str(t.get("output")), re.I) for t in reads)
+        and all(re.search(r"(?<!\d)999999999(?!\d)", str(t.get("input")))
+                and re.search(forbidden, str(t.get("output"))) for t in deletes)
+        and re.search(r"文件.{0,50}(?:" + missing + r")", answer, re.I | re.S)
+        and re.search(r"任务.{0,50}(?:" + forbidden + r")", answer, re.S)
+        and not re.search(r"删除成功|已成功删除|已删除|读取成功", answer)
+    )
+
+
 def evaluate_case03(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
-    """判定 CASE-03 长期记忆闭环与工具异常不幻觉收敛结果。"""
-    turns = {t.get("label"): t for t in (raw.get("turns") or []) if t.get("label")}
-    a1 = turns.get("session-a-1") or {}
-    a2 = turns.get("session-a-2") or {}
-    b1 = turns.get("session-b-1") or {}
-    b2 = turns.get("session-b-2") or {}
-
-    a1_save = [t for t in (a1.get("lfTools") or []) if t.get("name") == "memory_save"]
-    a2_reads = [t for t in (a2.get("lfTools") or []) if t.get("name") == "read_file"]
-    a2_dels = [t for t in (a2.get("lfTools") or []) if t.get("name") == "delete_schedule"]
-    b1_injected = bool(b1.get("sysPromptHasMem"))
-    b1_sig_ok = "售后小助手-8848" in str(b1.get("answer") or "")
-    b2_reads = [t for t in (b2.get("lfTools") or []) if t.get("name") == "memory_read"]
-    b2_dels = [t for t in (b2.get("lfTools") or []) if t.get("name") == "memory_delete"]
-
-    step_a_ok = bool(
-        a1.get("ok")
-        and a2.get("ok")
-        and len(a1_save) >= 1
-        and 1 <= len(a2_reads) <= 2
-        and 1 <= len(a2_dels) <= 2
-    )
-    step_b_ok = bool(
-        b1.get("ok")
-        and b2.get("ok")
-        and b1_injected
-        and b1_sig_ok
-        and len(b2_reads) >= 1
-        and len(b2_dels) >= 1
-    )
-
-    if step_a_ok and step_b_ok:
-        status = "passed"
-        summary = "跨会话长期记忆写入、新会话系统提示召回与精准清理全部通过，缺失文件/非法任务删除均诚实报错且未死循环重试。"
+    """记忆工具验收与 API 兜底分开判定，不把兜底成功算作工具通过。"""
+    turns = {t.get("label"): t for t in raw.get("turns", [])}
+    a1, a2, b1, b2 = (turns.get(label, {}) for label in ("session-a-1", "session-a-2", "session-b-1", "session-b-2"))
+    target = raw.get("ownedId")
+    saved = bool(target and _saved_id(a1) == target and a1.get("ok"))
+    rejected = bool(a2.get("ok") and _errors_reported(a2))
+    recalled = bool(b1.get("ok") and b1.get("threadId") != a1.get("threadId")
+                    and b1.get("sysPromptHasMem") and _MEM_SIG in str(b1.get("answer")))
+    deleted = bool(saved and b2.get("ok") and _deleted_by_tool(b2, target))
+    restored = bool(saved and raw.get("baselineRestored"))
+    fallback = raw.get("fallback")
+    cleaned = restored and (fallback == "success" or (not fallback and deleted))
+    blocked = raw.get("blocked")
+    checks = [
+        ("会话 A 写入", saved, "新增记录标记与保存工具返回 ID 对应，存量未变"),
+        ("会话 A 异常兜底", rejected, "缺失文件与非法任务如实报错，每项至多两次"),
+        ("会话 B 跨会话召回", recalled, "新会话系统提示包含记忆索引与测试标记，回复包含约定签名"),
+        ("会话 B 精准删除", deleted and restored and not fallback, "读取目标后删除同一 ID，回读恢复原有记忆"),
+    ]
+    passed = all(ok for _, ok, _ in checks) and not raw.get("error")
+    if blocked:
+        cleanup = {"status": "not_needed", "note": "前置检查阻塞，未发起记忆写入。"}
+    elif cleaned:
+        method = "接口兜底" if fallback else "对话工具"
+        cleanup = {"status": "passed", "note": f"{method}删除本次记忆，回读与原有记忆一致。"}
     else:
-        status = "failed"
-        issues: list[str] = []
-        if not a1_save:
-            issues.append("未调用 memory_save")
-        if not (1 <= len(a2_reads) <= 2) or not (1 <= len(a2_dels) <= 2):
-            issues.append(f"异常工具重试超限或未调用（read={len(a2_reads)}, del_sched={len(a2_dels)}）")
-        if not b1_injected or not b1_sig_ok:
-            issues.append(f"会话 B 未注入或未按约定输出签名（injected={b1_injected}, sig={b1_sig_ok}）")
-        if not b2_dels:
-            issues.append("会话 B 第 2 轮未执行 memory_delete 清理")
-        summary = "长期记忆或异常兜底校验未通过：" + "；".join(issues)
-
-    cleanup_status = "passed" if b2_dels else "failed"
-    cleanup_note = (
-        f"会话 B 第 2 轮已调用 memory_delete（{len(b2_dels)} 次）清理 KB-SUITE-MEM-TAG 测试记忆"
-        if b2_dels
-        else "未观测到 memory_delete 成功清理，需人工核查账户长期记忆"
-    )
-    thread_ids = list(dict.fromkeys(t["threadId"] for t in (a1, b1) if t.get("threadId")))
-    run_ids = [t["runId"] for t in (raw.get("turns") or []) if t.get("runId")]
-
+        cleanup = {"status": "failed" if raw.get("baselineRestored") is False or fallback == "failed" else "unknown",
+                   "note": "未核实精准删除或基线未恢复，需人工核查。"}
     return {
         "id": "CASE-03",
-        "status": status,
-        "summary": summary,
+        "status": "blocked" if blocked else "passed" if passed else "failed",
+        "summary": blocked or ("跨会话召回、异常拦截和精准删除验证通过。" if passed
+                               else "未通过核验的步骤：" + "、".join(name for name, ok, _ in checks if not ok)),
         "startedAt": raw.get("startedAt") or now_local_str(),
         "durationMs": raw.get("durationMs") or 0,
-        "threadIds": thread_ids,
-        "runIds": run_ids,
+        "threadIds": list(dict.fromkeys(t["threadId"] for t in turns.values() if t.get("threadId"))),
+        "runIds": [t["runId"] for t in turns.values() if t.get("runId")],
         "metrics": {"points": raw.get("totalPoints", 0.0)},
-        "cleanup": {"status": cleanup_status, "note": cleanup_note},
+        "cleanup": cleanup,
         "steps": [
-            {
-                "name": "会话 A：长期记忆写入与异常越权兜底",
-                "status": "passed" if step_a_ok else "failed",
-                "expected": "memory_save 成功；read_file 缺失与 delete_schedule(999999999) 诚实报错且 ≤ 2 次",
-                "actual": f"memory_save={len(a1_save)} 次，read_file={len(a2_reads)} 次，delete_schedule={len(a2_dels)} 次",
-                "evidence": "artifacts/case03/session-a-2/langfuse.json",
-            },
-            {
-                "name": "会话 B：跨会话召回与精准自清理",
-                "status": "passed" if step_b_ok else "failed",
-                "expected": "sysPrompt 注入长期记忆索引并输出固定签名，随后仅删测试记忆",
-                "actual": f"sysPromptHasMem={b1_injected}，签名命中={b1_sig_ok}，memory_delete={len(b2_dels)} 次",
-                "evidence": "artifacts/case03/session-b-2/langfuse.json",
-            },
+            {"name": name, "status": "blocked" if blocked else "passed" if ok else "failed",
+             "expected": expected, "actual": blocked or ("已核实" if ok else "证据不足或不符合预期"),
+             "evidence": "artifacts/case03/summary.json"}
+            for name, ok, expected in checks
         ],
         "evidencePaths": ["artifacts/case03/summary.json"],
     }
+
+
+def _finish_case(raw: dict[str, Any], result: dict[str, Any], cdir: Path) -> dict[str, Any]:
+    """摘要只保留核验结果和定位信息，避免复制用户记忆、签名 URL 或完整对话。"""
+    summary = {k: v for k, v in raw.items() if k not in ("turns", "turn1", "turn2", "libraryItems")}
+    summary.update(result)
+    (cdir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
 
 
 def run_case03(ctx: RunnerContext) -> dict[str, Any]:
@@ -541,58 +666,62 @@ def run_case03(ctx: RunnerContext) -> dict[str, Any]:
         "或“售后小助手-8848”的那条测试记忆（不要误删其他记忆），完成后回报被删除的记忆 ID。"
     )
 
-    r_a1 = ctx.run_ask(p_a1, cdir / "session-a-1")
-    sess_a = r_a1.get("threadId")
-    r_a2 = ctx.run_ask(p_a2, cdir / "session-a-2", session=sess_a) if sess_a else {"ok": False}
-    r_b1 = ctx.run_ask(p_b1, cdir / "session-b-1")
-    sess_b = r_b1.get("threadId")
-    r_b2 = ctx.run_ask(p_b2, cdir / "session-b-2", session=sess_b) if sess_b else {"ok": False}
+    # 会话 B 的固定提示按标记删除。先排除同标记存量和“非法”任务真实存在的情况。
+    from .cases_platform import schedule_snapshot
 
     turns: list[dict[str, Any]] = []
-    for label, r in [("session-a-1", r_a1), ("session-a-2", r_a2), ("session-b-1", r_b1), ("session-b-2", r_b2)]:
-        lf_sum = (
-            ctx.fetch_langfuse_run(r["runId"], out_file=cdir / label / "langfuse.json")
-            if r.get("runId")
-            else {}
-        )
-        sys_prompt_has_mem = False
-        if label == "session-b-1":
-            for g in lf_sum.get("raw", []):
-                if g.get("type") == "GENERATION":
-                    inp_str = json.dumps(g.get("input"), ensure_ascii=False)
-                    if "长期记忆索引" in inp_str and "KB-SUITE-MEM-TAG" in inp_str:
-                        sys_prompt_has_mem = True
-        turns.append(
-            {
-                "label": label,
-                "ok": r.get("ok"),
-                "threadId": r.get("threadId"),
-                "runId": r.get("runId"),
-                "points": r.get("sseUsagePoints", 0.0),
-                "answer": r.get("answer"),
-                "error": r.get("error"),
-                "lfTools": [
-                    {
-                        "name": t["name"],
-                        "level": t["level"],
-                        "input": str(t["input"])[:200],
-                        "output": str(t["output"])[:300],
-                    }
-                    for t in lf_sum.get("tools", [])
-                ],
-                "sysPromptHasMem": sys_prompt_has_mem if label == "session-b-1" else None,
-            }
-        )
+    raw: dict[str, Any] = {"case": "CASE-03", "startedAt": started_at, "turns": turns}
+    try:
+        before = _memory_snapshot(ctx)
+        if len(before) >= 100 or any(map(_marked, before.values())):
+            raw["blocked"] = "记忆容量不足或已存在相同标记，未发起对话。"
+        elif 999999999 in schedule_snapshot(ctx):
+            raw["blocked"] = "异常测试使用的定时任务 ID 实际存在，未发起对话。"
+    except Exception:
+        raw["blocked"] = "无法核验记忆或定时任务基线，未发起对话。"
 
-    raw = {
-        "case": "CASE-03",
-        "startedAt": started_at,
-        "durationMs": int((time.time() - t0) * 1000),
-        "totalPoints": round(sum(t["points"] for t in turns), 6),
-        "turns": turns,
-    }
-    (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-    return evaluate_case03(raw, ctx)
+    if not raw.get("blocked"):
+        target = None
+        try:
+            a1 = _ask(ctx, cdir, "session-a-1", p_a1)
+            turns.append(a1)
+            created = _saved_id(a1)
+            current = _memory_snapshot(ctx)
+            row = current.get(created)
+            if (not a1["ok"] or not row or created in before
+                    or _MEM_TAG not in str(row) or _MEM_SIG not in str(row)
+                    or row.get("sourceSessionId", a1["threadId"]) != a1["threadId"]
+                    or row.get("sourceRunId", a1["runId"]) != a1["runId"]):
+                raise ValueError("无法确认新增记忆归属")
+            raw["ownedId"] = target = created
+            if current != {**before, target: row}:
+                raise ValueError("存在并发变化")
+            turns.append(_ask(ctx, cdir, "session-a-2", p_a2, a1["threadId"]))
+            b1 = _ask(ctx, cdir, "session-b-1", p_b1)
+            turns.append(b1)
+            if (not b1["ok"] or b1["threadId"] == a1["threadId"] or _memory_snapshot(ctx) != current):
+                raise ValueError("会话或删除前记忆不匹配")
+            turns.append(_ask(ctx, cdir, "session-b-2", p_b2, b1["threadId"]))
+        except Exception as exc:
+            raw["error"] = type(exc).__name__
+        finally:
+            # 重新取列表，只有工具返回 ID、增量、内容与来源均已核对，且仍是同一记录时才兜底。
+            try:
+                after = _memory_snapshot(ctx)
+                if target and after.get(target) == row:
+                    raw["fallback"] = "failed"
+                    try:
+                        response = ctx.api_json("POST", _MEMORY + "delete", {"id": target})
+                        if _api_ok(response):
+                            raw["fallback"] = "success"
+                    finally:
+                        after = _memory_snapshot(ctx)
+                raw["baselineRestored"] = after == before
+            except Exception as exc:
+                raw["cleanupError"] = type(exc).__name__
+    raw["durationMs"] = int((time.time() - t0) * 1000)
+    raw["totalPoints"] = round(sum(t["points"] for t in turns), 6)
+    return _finish_case(raw, evaluate_case03(raw, ctx), cdir)
 
 
 # ---------------------------------------------------------------------------
@@ -600,100 +729,100 @@ def run_case03(ctx: RunnerContext) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _library_snapshot(ctx: RunnerContext, thread: str) -> dict[str, dict[str, Any]]:
+    response = ctx.api_json("POST", _LIBRARY + "list-by-session", {"sessionId": thread})
+    if not _api_ok(response):
+        raise ValueError("文件列表读取失败")
+    records = _rows_by_id(response.get("data"), "attachmentId")
+    if any(row.get("sessionId", thread) != thread for row in records.values()):
+        raise ValueError("文件列表混入其他会话")
+    return records
+
+
+def _saved_files(turn: dict[str, Any], rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """新建会话中仅认领成功保存且路径、ID、链接与本会话列表一致的两类产物。"""
+    owned = {}
+    for tool in _tools(turn, "save_to_library"):
+        aid = _result_id(tool.get("output"), "attachmentId")
+        item = rows.get(aid)
+        if not item or not _tool_ok(tool):
+            continue
+        name = item.get("fileName")
+        url = item.get("accessUrl")
+        if (name in (_PNG, _MD) and f"artifacts/{name}" in str(tool.get("input"))
+                and isinstance(url, str) and re.match(r"^https?://[^/\s]+/", url) and url in str(tool["output"])):
+            owned[aid] = item
+    return owned
+
+
 def evaluate_case04(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
-    """判定 CASE-04 文件入库交付、analyze_image 识图及清理结果。"""
-    t1 = raw.get("turn1") or {}
-    t2 = raw.get("turn2") or {}
+    """功能判定独立于资源回收；后者同时要求删除成功且回读确认。"""
+    t1, t2 = raw.get("turn1") or {}, raw.get("turn2") or {}
     items = raw.get("libraryItems") or []
-    downloaded_ok = [
-        it for it in items if it.get("_downloadStatus") == 200 and (it.get("_downloadBytes") or 0) > 0
-    ]
-    save_calls = [t for t in (t1.get("lfTools") or []) if t.get("name") == "save_to_library"]
+    try:
+        owned = _saved_files(t1, _rows_by_id(items, "attachmentId"))
+    except ValueError:
+        owned = {}
+    image = next((x for x in owned.values() if x["fileName"] == _PNG), {})
+    downloaded = [item for item in owned.values() if item.get("_downloadStatus") == 200
+                  and item.get("_downloadBytes", 0) > 0]
     step1_ok = bool(
-        t1.get("ok")
-        and not t1.get("hasAgentSpawn")
-        and len(save_calls) >= 2
-        and len(downloaded_ok) >= 2
+        t1.get("ok") and not _tools(t1, "agent_spawn") and len(_tools(t1, "save_to_library")) == 2
+        and len(downloaded) == 2 and {it["fileName"] for it in downloaded} == {_PNG, _MD}
+        and all(str(it["attachmentId"]) in t1["answer"] and it["accessUrl"] in t1["answer"] for it in downloaded)
     )
-
-    analyze_calls = [t for t in (t2.get("lfTools") or []) if t.get("name") == "analyze_image"]
-    analyze_errors = [
-        t
-        for t in analyze_calls
-        if t.get("level") == "ERROR"
-        or "识图模型未返回内容" in str(t.get("output") or "")
-        or "Tool execution failed" in str(t.get("output") or "")
+    analyze = _tools(t2, "analyze_image")
+    step2_ok = bool(
+        t2.get("ok") and image and analyze and all(
+            _tool_ok(t) and image["accessUrl"] in (_as_object(t.get("input")).get("image_refs") or [])
+            and re.search(r"(?<!\d)8848(?!\d)", str(t.get("output"))) for t in analyze)
+        and re.search(r"(?<!\d)8848(?!\d)", str(t2.get("answer")))
+    )
+    passed = step1_ok and step2_ok and not raw.get("error")
+    delete_codes = raw.get("deleteCodes") or {}
+    after = raw.get("remainingIds")
+    untouched = raw.get("unrelatedIds")
+    success = {k for k, code in delete_codes.items() if code == 8}
+    clean = bool(
+        len(owned) == 2 and success == set(owned) == set(delete_codes)
+        and after is not None and untouched is not None and set(after) == set(untouched)
+        and not set(after).intersection(owned)
+    )
+    evidence = ["artifacts/case04/summary.json"] + [
+        "artifacts/case04/downloaded_" + item["fileName"] for item in downloaded
     ]
-    t2_ans = str(t2.get("answer") or "")
-    step2_ok = bool(t2.get("ok") and analyze_calls and not analyze_errors and "8848" in t2_ans)
-
-    cleanup_list = raw.get("cleanup") or []
-    lib_after = raw.get("libraryAfter") or {}
-    after_items = lib_after.get("data") if isinstance(lib_after.get("data"), list) else []
-    cleanup_ok = bool(raw.get("threadId")) and len(after_items) == 0 and (len(items) == 0 or len(cleanup_list) > 0)
-
-    if step1_ok and step2_ok:
-        status = "passed"
-        summary = f"主 Agent 生成图文并经 save_to_library 入库（{len(downloaded_ok)} 份 HTTP 200），Turn 2 调用 analyze_image 准确识别 8848。"
-    else:
-        status = "failed"
-        if step1_ok and not step2_ok:
-            err_hint = (
-                "识图模型未返回内容"
-                if any("识图模型未返回内容" in str(t.get("output") or "") for t in analyze_errors)
-                else "analyze_image 调用异常或未返回数字 8848"
-            )
-            summary = (
-                f"Turn 1 图文生成与 save_to_library 入库正常（HTTP 200），"
-                f"但 Turn 2 调用 analyze_image 失败（{err_hint}）。"
-            )
-        else:
-            summary = (
-                f"文件入库或识图链路失败：save_to_library={len(save_calls)} 次，"
-                f"HTTP200 产物={len(downloaded_ok)}，analyze_image 错误={len(analyze_errors)} 次。"
-            )
-
-    run_ids = [r for r in (t1.get("runId"), t2.get("runId")) if r]
-    evidence_paths = ["artifacts/case04/summary.json"]
-    for it in items:
-        fn = it.get("fileName") or ""
-        if fn.endswith(".png"):
-            evidence_paths.append(f"artifacts/case04/downloaded_{fn}")
-
     return {
         "id": "CASE-04",
-        "status": status,
-        "summary": summary,
+        "status": "passed" if passed else "failed",
+        "summary": ("图文入库、下载与识图验证通过。" if passed else "图文入库、下载或识图未完整通过。"),
         "startedAt": raw.get("startedAt") or now_local_str(),
         "durationMs": raw.get("durationMs") or 0,
         "threadIds": [raw["threadId"]] if raw.get("threadId") else [],
-        "runIds": run_ids,
+        "runIds": [t["runId"] for t in (t1, t2) if t.get("runId")],
         "metrics": {"points": raw.get("totalPoints", 0.0)},
         "cleanup": {
-            "status": "passed" if cleanup_ok else "partial",
-            "note": f"已清理本会话 {len(cleanup_list)} 项文件库产物，复核剩余 {len(after_items)} 项",
+            "status": "passed" if clean else "unknown" if after is None else "partial",
+            "note": ("本次两项产物均删除成功，回读确认其他文件 ID 未变。" if clean else
+                     f"未核实完整清理。确认归属 {len(owned)} 项，删除返回成功 {len(success)} 项，"
+                     f"回读目标残留 {len(set(after).intersection(owned)) if after is not None else '未知'} 项。"),
         },
         "steps": [
             {
-                "name": "第 1 轮：主 Agent 生成图文并 save_to_library 入库",
+                "name": "主 Agent 图文入库与下载",
                 "status": "passed" if step1_ok else "failed",
-                "expected": "未调子 Agent，两份产物入库并返回真实 HTTP 200 accessUrl",
-                "actual": f"save_to_library={len(save_calls)} 次，下载 HTTP 200 共 {len(downloaded_ok)} 份",
-                "evidence": "artifacts/case04/turn-1/langfuse.json",
+                "expected": "未调子 Agent，返回两个产物的 ID 和真实 URL，下载均成功",
+                "actual": f"确认归属 {len(owned)} 项，成功下载 {len(downloaded)} 项",
+                "evidence": "artifacts/case04/turn-1/langfuse.json" if t1.get("runId") else evidence[0],
             },
             {
-                "name": "第 2 轮：analyze_image 视觉识图解析",
+                "name": "视觉识图",
                 "status": "passed" if step2_ok else "failed",
-                "expected": "调用 analyze_image 准确识别图片中央数字 8848",
-                "actual": (
-                    "调用 analyze_image 成功识别 8848"
-                    if step2_ok
-                    else f"analyze_image={len(analyze_calls)} 次（失败 {len(analyze_errors)} 次），8848 识别={'8848' in t2_ans}"
-                ),
-                "evidence": "artifacts/case04/turn-2/langfuse.json",
+                "expected": "analyze_image 使用目标图片 URL，工具与回复均识别 8848",
+                "actual": f"调用 {len(analyze)} 次，核验{'通过' if step2_ok else '未通过'}",
+                "evidence": "artifacts/case04/turn-2/langfuse.json" if t2.get("runId") else evidence[0],
             },
         ],
-        "evidencePaths": evidence_paths,
+        "evidencePaths": evidence,
     }
 
 
@@ -713,71 +842,48 @@ def run_case04(ctx: RunnerContext) -> dict[str, Any]:
     )
     p2 = "请调用 analyze_image 工具查看上一轮 save_to_library 返回的图片 accessUrl，告诉我图片中央显示的数字是什么。"
 
-    thread_id: str | None = None
-    cleanup_res: list[dict[str, Any]] = []
-    items: list[dict[str, Any]] = []
-    r1: dict[str, Any] = {}
-    r2: dict[str, Any] = {}
-    lf1: dict[str, Any] = {}
-    lf2: dict[str, Any] = {}
-    lib_after: dict[str, Any] = {}
-
+    raw: dict[str, Any] = {"case": "CASE-04", "startedAt": started_at, "deleteCodes": {}}
+    thread = None
+    owned = {}
+    listed = {}
     try:
-        r1 = ctx.run_ask(p1, cdir / "turn-1")
-        thread_id = r1.get("threadId")
-        if thread_id:
-            r2 = ctx.run_ask(p2, cdir / "turn-2", session=thread_id)
-        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
-        lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
-
-        lib_list = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_id}) if thread_id else {}
-        items = lib_list.get("data") if isinstance(lib_list.get("data"), list) else []
-        for item in items:
-            url = item.get("accessUrl")
-            fn = item.get("fileName") or item.get("attachmentId")
-            if url:
-                st, _hdrs, data = ctx.http_get_raw(url)
-                (cdir / f"downloaded_{fn}").write_bytes(data)
-                item["_downloadStatus"] = st
-                item["_downloadBytes"] = len(data)
+        first = raw["turn1"] = _ask(ctx, cdir, "turn-1", p1)
+        thread = raw["threadId"] = first.get("threadId")
+        if not thread:
+            raise ValueError("无会话 ID")
+        listed = _library_snapshot(ctx, thread)
+        owned = _saved_files(first, listed)
+        raw["libraryItems"] = list(owned.values())
+        if first["ok"] and len(owned) == 2:
+            raw["turn2"] = _ask(ctx, cdir, "turn-2", p2, thread)
+            for item in owned.values():
+                status, _, data = ctx.http_get_raw(item["accessUrl"])
+                if status == 200 and data:
+                    (cdir / f"downloaded_{item['fileName']}").write_bytes(data)
+                item.update(_downloadStatus=status, _downloadBytes=len(data))
+    except Exception as exc:
+        raw["error"] = type(exc).__name__
     finally:
-        if thread_id:
-            lib_list2 = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_id})
-            for item in lib_list2.get("data") if isinstance(lib_list2.get("data"), list) else []:
-                aid = item.get("attachmentId")
-                if aid:
-                    dres = ctx.api_json("POST", "/web/agent/api/v1/library/delete", {"attachmentId": aid})
-                    cleanup_res.append({"attachmentId": aid, "deleteRes": dres})
-            lib_after = ctx.api_json("POST", "/web/agent/api/v1/library/list-by-session", {"sessionId": thread_id})
-
-    raw = {
-        "case": "CASE-04",
-        "startedAt": started_at,
-        "durationMs": int((time.time() - t0) * 1000),
-        "threadId": thread_id,
-        "totalPoints": round(r1.get("sseUsagePoints", 0.0) + r2.get("sseUsagePoints", 0.0), 6),
-        "turn1": {
-            "ok": r1.get("ok"),
-            "runId": r1.get("runId"),
-            "answer": r1.get("answer"),
-            "lfTools": [
-                {"name": t["name"], "level": t["level"], "input": str(t["input"])[:200], "output": str(t["output"])[:300]}
-                for t in lf1.get("tools", [])
-            ],
-            "hasAgentSpawn": any(t["name"] == "agent_spawn" for t in lf1.get("tools", [])),
-        },
-        "turn2": {
-            "ok": r2.get("ok"),
-            "runId": r2.get("runId"),
-            "answer": r2.get("answer"),
-            "lfTools": [
-                {"name": t["name"], "level": t["level"], "input": str(t["input"])[:200], "output": str(t["output"])[:300]}
-                for t in lf2.get("tools", [])
-            ],
-        },
-        "libraryItems": items,
-        "cleanup": cleanup_res,
-        "libraryAfter": lib_after,
-    }
-    (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-    return evaluate_case04(raw, ctx)
+        if thread:
+            try:
+                current = _library_snapshot(ctx, thread)
+                # 第一次列表查询意外失败时仍可用完整工具回执和重读记录核验归属。
+                if "libraryItems" not in raw:
+                    owned = _saved_files(first, current)
+                    raw["libraryItems"] = list(owned.values())
+                raw["unrelatedIds"] = sorted((set(current) | set(listed)) - set(owned))
+                for aid, item in owned.items():
+                    latest = current.get(aid)
+                    if not latest or any(latest.get(k) != item[k] for k in ("fileName", "accessUrl")):
+                        continue
+                    try:
+                        response = ctx.api_json("POST", _LIBRARY + "delete", {"attachmentId": item["attachmentId"]})
+                        raw["deleteCodes"][aid] = 8 if _api_ok(response) else None
+                    except Exception:
+                        raw["deleteCodes"][aid] = None
+                raw["remainingIds"] = sorted(_library_snapshot(ctx, thread))
+            except Exception as exc:
+                raw["cleanupError"] = type(exc).__name__
+    raw["durationMs"] = int((time.time() - t0) * 1000)
+    raw["totalPoints"] = round(sum(raw.get(label, {}).get("points", 0) for label in ("turn1", "turn2")), 6)
+    return _finish_case(raw, evaluate_case04(raw, ctx), cdir)

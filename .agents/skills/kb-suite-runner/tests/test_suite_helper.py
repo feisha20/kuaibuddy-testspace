@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -27,12 +28,17 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def make_valid_payload(run_id: str = "RUN-TEST-01", case_id: str = "CASE-01") -> dict:
+def make_valid_payload(root: Path, run_id: str = "RUN-TEST-01", case_id: str = "CASE-01") -> dict:
+    (root / "logs").mkdir(exist_ok=True)
+    evidence = f"logs/{run_id}.txt"
+    (root / evidence).write_text("合成证据", encoding="utf-8")
+    suite = REPO_ROOT / "tests" / "cases" / "KB-SUITE-001.md"
     return {
         "schemaVersion": "kb-suite-001-report.v1",
         "isPlaceholderDemo": False,
         "meta": {
             "suiteId": "KB-SUITE-001",
+            "suiteVersion": hashlib.sha256(suite.read_bytes()).hexdigest(),
             "taskId": "无（单次请求）",
             "runId": run_id,
             "env": "preprod",
@@ -54,6 +60,7 @@ def make_valid_payload(run_id: str = "RUN-TEST-01", case_id: str = "CASE-01") ->
                 "id": case_id,
                 "status": "passed",
                 "summary": "单测合成合法通过用例",
+                "cleanup": {"status": "not_needed"},
                 "durationMs": 60000,
                 "steps": [
                     {
@@ -61,7 +68,7 @@ def make_valid_payload(run_id: str = "RUN-TEST-01", case_id: str = "CASE-01") ->
                         "status": "passed",
                         "expected": "ok",
                         "actual": "ok",
-                        "evidence": "unit test",
+                        "evidence": evidence,
                     }
                 ],
             }
@@ -174,12 +181,12 @@ class SuiteHelperTests(unittest.TestCase):
             p2 = root / "run2.json"
             out_html = root / "out" / "merged.html"
 
-            d1 = make_valid_payload("RUN-A", "CASE-01")
+            d1 = make_valid_payload(root, "RUN-A", "CASE-01")
             d1["meta"]["durationMs"] = 30000
             d1["meta"]["pointsConsumed"] = 5.5
             d1["meta"]["cleanupStatus"] = "not_needed"
 
-            d2 = make_valid_payload("RUN-B", "CASE-09")
+            d2 = make_valid_payload(root, "RUN-B", "CASE-09")
             d2["meta"]["durationMs"] = 45000
             d2["meta"]["pointsConsumed"] = 12.25
             d2["meta"]["cleanupStatus"] = "failed"
@@ -215,7 +222,7 @@ class SuiteHelperTests(unittest.TestCase):
                 ("agent-label", lambda d: d["aiSummary"].update({"source": "Agent 实测归纳"})),
                 ("runtime-in-env", lambda d: d["envConfig"].update({"source": ".runtime/cache/nacos.yaml"})),
             ]:
-                doc = make_valid_payload()
+                doc = make_valid_payload(root)
                 mutator(doc)
                 fp = root / f"{label}.json"
                 fp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
@@ -223,7 +230,7 @@ class SuiteHelperTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 1, f"{label} 应被门禁阻断: {res.stdout} {res.stderr}")
 
             # 合法模型名与生图规格 K1 不应被 K-\d{3,} 误杀
-            ok_doc = make_valid_payload()
+            ok_doc = make_valid_payload(root)
             ok_doc["aiSummary"]["headline"] = "主模型 kimi-k2.8-preview 与规格 K1 生图回归全部通过。"
             ok_fp = root / "allow-k1-kimi.json"
             ok_fp.write_text(json.dumps(ok_doc, ensure_ascii=False), encoding="utf-8")
@@ -235,41 +242,41 @@ class SuiteHelperTests(unittest.TestCase):
             root = Path(tmp)
 
             # 1) JWT secret
-            d_jwt = make_valid_payload()
+            d_jwt = make_valid_payload(root)
             d_jwt["cases"][0]["summary"] = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
             p_jwt = root / "jwt.json"
             p_jwt.write_text(json.dumps(d_jwt, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("check-and-render", "--check-only", "--data", str(p_jwt)).returncode, 1)
 
             # 2) Bearer token & sk-lf key
-            d_bearer = make_valid_payload()
+            d_bearer = make_valid_payload(root)
             d_bearer["meta"]["cleanupNote"] = "Authorization: Bearer abcdef1234567890_secret"
             p_bearer = root / "bearer.json"
             p_bearer.write_text(json.dumps(d_bearer, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("check-and-render", "--check-only", "--data", str(p_bearer)).returncode, 1)
 
-            d_lf = make_valid_payload()
+            d_lf = make_valid_payload(root)
             d_lf["meta"]["cleanupNote"] = "key sk-lf-12345678abcdef"
             p_lf = root / "lf.json"
             p_lf.write_text(json.dumps(d_lf, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("check-and-render", "--check-only", "--data", str(p_lf)).returncode, 1)
 
             # 3) Status contradiction: passed case with failed step
-            d_contra = make_valid_payload()
+            d_contra = make_valid_payload(root)
             d_contra["cases"][0]["steps"][0]["status"] = "failed"
             p_contra = root / "contra.json"
             p_contra.write_text(json.dumps(d_contra, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("check-and-render", "--check-only", "--data", str(p_contra)).returncode, 1)
 
             # 4) Invalid meta.env
-            d_env = make_valid_payload()
+            d_env = make_valid_payload(root)
             d_env["meta"]["env"] = "PREPROD"
             p_env = root / "bad_env.json"
             p_env.write_text(json.dumps(d_env, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("check-and-render", "--check-only", "--data", str(p_env)).returncode, 1)
 
             # 5) "400,000 tokens" must NOT be false-positived as secret
-            d_ok = make_valid_payload()
+            d_ok = make_valid_payload(root)
             d_ok["envConfig"]["compactionThreshold"] = "400,000 tokens · trigger-messages=0"
             p_ok = root / "ok.json"
             p_ok.write_text(json.dumps(d_ok, ensure_ascii=False), encoding="utf-8")
@@ -304,7 +311,20 @@ class SuiteHelperTests(unittest.TestCase):
             suite_file = root / "KB-SUITE-CUSTOM.md"
             suite_file.write_text(mod_md, encoding="utf-8")
 
-            d11 = make_valid_payload("RUN-VOICE-11", "CASE-11")
+            d11 = make_valid_payload(root, "RUN-VOICE-11", "CASE-11")
+            d11["meta"]["suiteVersion"] = hashlib.sha256(suite_file.read_bytes()).hexdigest()
+            dry = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH.with_name("run_suite.py")), "--dry-run",
+                 "--env", "test", "--all", "--parallel", "--suite", str(suite_file)],
+                cwd=root, text=True, capture_output=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            preview = json.loads(dry.stdout)
+            self.assertEqual(preview["unimplementedCases"], ["CASE-11"])
+            self.assertEqual(preview["blockedSelection"], ["CASE-11"])
+            self.assertIn("CASE-11", preview["selectedCases"])
+            self.assertNotIn("CASE-11", preview["runnableCases"])
+            self.assertNotIn("CASE-11", json.dumps(preview["stages"]))
             data_file = root / "run11.json"
             data_file.write_text(json.dumps(d11, ensure_ascii=False), encoding="utf-8")
             out_html = root / "report11.html"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import hashlib
 import io
 import json
 import os
@@ -25,7 +26,6 @@ KB_E2E = ROOT / ".agents" / "skills" / "kb-test-execution" / "scripts" / "kb_e2e
 SUITE_HELPER = SKILL_DIR / "scripts" / "suite_helper.py"
 KB_BUG_ANALYSE_SCRIPTS = ROOT / ".agents" / "skills" / "kb-bug-analyse" / "scripts"
 
-ALL_CASE_IDS = [f"CASE-{i:02d}" for i in range(1, 11)]
 ENV_TO_LANGFUSE = {
     "test": "test",
     "preprod": "prd",
@@ -35,16 +35,44 @@ DEFAULT_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
 )
-DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """外部地址不能继承站内认证头。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 CST = timezone(timedelta(hours=8))
 
 
 def now_local_str() -> str:
-    """返回带本地时区偏移的可读时间字符串。"""
-    now = datetime.now().astimezone()
-    tz_raw = now.strftime("%z") or "+0000"
-    tz_fmt = f"{tz_raw[:3]}:{tz_raw[3:]}" if len(tz_raw) == 5 else tz_raw
-    return f"{now.strftime('%Y-%m-%d %H:%M:%S')} {tz_fmt}"
+    """运行记录固定使用北京时间，不随主机时区改变。"""
+    return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S +08:00")
+
+
+def maintenance_blocker(ctx: RunnerContext) -> str | None:
+    """套件预检和独占用例复检共用同一维护状态判定。"""
+    try:
+        response = ctx.api_json("GET", "/service/agent/api/v1/agent/maintenance")
+    except Exception as exc:
+        return f"维护状态查询失败（{type(exc).__name__}）"
+    if not isinstance(response, dict):
+        return "维护接口响应无效"
+    http_status = response.get("httpStatus", 200)
+    if type(http_status) is not int or not 200 <= http_status < 300:
+        return "维护接口 HTTP 请求未成功"
+    if (response.get("code") != 8 or response.get("success", True) is not True
+            or response.get("ok", True) is not True or not isinstance(response.get("data"), dict)):
+        return "维护接口业务响应无效"
+    enabled = response["data"].get("enabled")
+    if enabled is True:
+        return "环境处于运维维护窗口"
+    if enabled is not False:
+        return "维护开关缺失或非布尔值"
+    return None
 
 
 def _strip_yaml_comment(line: str) -> str:
@@ -597,7 +625,6 @@ class RunnerContext:
     env_config: dict[str, Any] = field(default_factory=dict)
     compaction_trigger_tokens: int = 240000
     compaction_trigger_messages: int = 0
-    _token_path: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.env_file:
@@ -621,54 +648,63 @@ class RunnerContext:
     def langfuse_env(self) -> str:
         return ENV_TO_LANGFUSE.get(self.env, "prd")
 
-    def _run_kb_e2e(self, args: list[str]) -> dict[str, Any]:
+    def _run_kb_e2e(self, args: list[str], *, input_data: str | None = None) -> dict[str, Any]:
+        """回归只在预检时显式登录。后续操作不允许自动登录或改用其他缓存。"""
+        expected = self.root.resolve() / f".env.{self.env}"
+        if self.env not in ENV_TO_LANGFUSE or (self.root / self.env_file).resolve() != expected:
+            raise RuntimeError("目标环境与配置路径不匹配")
+        if os.environ.get("KB_TOKEN_FILE") or os.environ.get("KB_TOKEN_DIR"):
+            raise RuntimeError("回归执行禁止覆盖默认令牌缓存路径")
         cmd = ["node", str(self.kb_e2e_path), *args]
-        env = os.environ.copy()
-        env["KB_ENV_FILE"] = self.env_file
+        if args[0] != "login":
+            cmd.append("--cache-only")
         proc = subprocess.run(
             cmd,
             cwd=str(self.root),
-            env=env,
+            env={**os.environ, "KB_ENV_FILE": str(expected)},
+            input=input_data,
             capture_output=True,
             text=True,
             check=False,
         )
-        stdout = (proc.stdout or "").strip()
         try:
-            payload = json.loads(stdout) if stdout else {}
-        except json.JSONDecodeError:
-            payload = {"ok": False, "rawStdout": stdout[:500]}
-        payload.setdefault("exitCode", proc.returncode)
-        if proc.returncode != 0 and not payload.get("error"):
-            payload["error"] = (proc.stderr or "").strip()[:500] or f"returncode={proc.returncode}"
+            payload = json.loads(proc.stdout)
+        except (json.JSONDecodeError, TypeError):
+            payload = None
+        if not isinstance(payload, dict):
+            payload = {"ok": False, "error": "CLI 未返回有效 JSON，请检查环境配置、隔离缓存身份与有效期"}
+        payload["exitCode"] = proc.returncode
+        if proc.returncode:
+            payload["ok"] = False
+            payload.setdefault("error", f"CLI 执行失败，退出码 {proc.returncode}")
         return payload
 
-    def resolve_token_path(self) -> Path:
-        """通过 kb_e2e.js token-path --json 动态获取环境隔离缓存路径。"""
-        if self._token_path is not None:
-            return self._token_path
-        res = self._run_kb_e2e(["token-path", "--json"])
-        raw_path = res.get("tokenPath")
-        if not raw_path:
-            raise RuntimeError(f"无法获取 tokenPath（env={self.env}）：{res}")
-        self._token_path = Path(raw_path)
-        return self._token_path
-
     def login_force(self) -> dict[str, Any]:
-        """刷新隔离登录态并缓存 tokenPath（禁止在 CASE-08 内部调用）。"""
+        """刷新隔离登录态（禁止在 CASE-08 内部调用）。"""
         res = self._run_kb_e2e(["login", "--force", "--json"])
-        if not res.get("ok"):
-            raise RuntimeError(f"登录失败（env={self.env}）：{res}")
-        if res.get("tokenPath"):
-            self._token_path = Path(res["tokenPath"])
+        if res.get("ok") is not True or res.get("exitCode") != 0:
+            raise RuntimeError(f"登录失败（env={self.env}），请核实目标环境和账号")
         return res
 
     def load_token(self) -> dict[str, Any]:
-        """读取当前环境隔离令牌 JSON。"""
-        tpath = self.resolve_token_path()
-        if not tpath.is_file():
-            raise FileNotFoundError(f"未找到环境令牌缓存文件：{tpath}（请先登录或取消 --skip-login）")
-        return json.loads(tpath.read_text(encoding="utf-8"))
+        """由 CLI 核验站点、公司、账号与有效期；只使用经核验的同一份字节。"""
+        res = self._run_kb_e2e(["token-path", "--json"])
+        if (res.get("ok") is not True or res.get("exitCode") != 0 or res.get("envLabel") != self.env
+                or not res.get("baseUrl") or not res.get("tokenPath") or not res.get("cacheSha256")):
+            raise RuntimeError(f"隔离缓存不可用，请核实环境、身份与有效期（env={self.env}）")
+        try:
+            snapshot = Path(res["tokenPath"]).read_bytes()
+        except OSError:
+            raise RuntimeError("隔离缓存不可读") from None
+        if hashlib.sha256(snapshot).hexdigest() != res["cacheSha256"]:
+            raise RuntimeError("校验后令牌缓存发生变化，已中止请求")
+        return {"baseUrl": res["baseUrl"], "accessToken": json.loads(snapshot)["accessToken"]}
+
+    def _site_auth(self, path: str) -> tuple[str, str]:
+        if not path.startswith("/") or path.startswith("//") or re.search(r"[\\\\\x00-\x1f]", path):
+            raise ValueError("仅支持以单斜杠开头的站内相对路径")
+        tok = self.load_token()
+        return tok["baseUrl"] + path, f"Bearer {tok['accessToken']}"
 
     def api_json(
         self,
@@ -677,28 +713,21 @@ class RunnerContext:
         body: dict[str, Any] | list[Any] | None = None,
         timeout: int = 30,
     ) -> dict[str, Any]:
-        """携带当前环境 Bearer Token 调用平台 JSON 接口。"""
-        tok = self.load_token()
-        base = tok["baseUrl"].rstrip("/")
-        headers = {
-            "Authorization": f"Bearer {tok['accessToken']}",
-            "Accept": "application/json, text/plain, */*",
-            "User-Agent": DEFAULT_UA,
-        }
+        """复用 CLI 认证与站内请求。请求体只走标准输入，不进入命令行。"""
+        args = ["api", method, path, "--timeout", str(timeout), "--json"]
         data = None
         if body is not None:
-            headers["Content-Type"] = "application/json"
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method.upper())
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
-            try:
-                return json.loads(raw)
-            except json.JSONDecodeError:
-                return {"httpStatus": exc.code, "raw": raw[:500]}
+            args.extend(["--data-file", "-"])
+            data = json.dumps(body, ensure_ascii=False)
+        res = self._run_kb_e2e(args, input_data=data)
+        status = res.get("status")
+        if type(status) is int and not 200 <= status < 300:
+            return {"httpStatus": status, "code": -1}
+        payload = res.get("data")
+        if (type(status) is not int or res.get("exitCode") != 0 or res.get("ok") is not True
+                or not isinstance(payload, dict) or "raw" in payload):
+            raise RuntimeError(f"站内请求未成功返回 JSON，请核实缓存、网络与响应（env={self.env}）")
+        return payload
 
     def api_multipart(
         self,
@@ -711,8 +740,7 @@ class RunnerContext:
         timeout: int = 30,
     ) -> dict[str, Any]:
         """上传 multipart/form-data 请求。"""
-        tok = self.load_token()
-        base = tok["baseUrl"].rstrip("/")
+        url, authorization = self._site_auth(path)
         boundary = f"----KBBoundary{uuid.uuid4().hex}"
         parts: list[bytes] = []
         for k, v in fields.items():
@@ -731,21 +759,17 @@ class RunnerContext:
         parts.append(f"--{boundary}--\r\n".encode("utf-8"))
         body = b"".join(parts)
         headers = {
-            "Authorization": f"Bearer {tok['accessToken']}",
+            "Authorization": authorization,
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Accept": "application/json, text/plain, */*",
             "User-Agent": "Mozilla/5.0",
         }
-        req = urllib.request.Request(f"{base}{path}", data=body, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with DIRECT_OPENER.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
-            try:
-                return json.loads(raw)
-            except json.JSONDecodeError:
-                return {"httpStatus": exc.code, "raw": raw[:500]}
+            return {"httpStatus": exc.code, "code": -1}
 
     def http_get_raw(self, url: str, timeout: int = 20) -> tuple[int, dict[str, str], bytes]:
         """直连下载产物链接并返回状态码、小写响应头和字节流。"""
@@ -763,10 +787,9 @@ class RunnerContext:
         timeout: int = 120,
     ):
         """使用直连 Opener 打开 SSE 响应流（绕过本地 HTTP 代理）。"""
-        tok = self.load_token()
-        base_url = tok["baseUrl"].rstrip("/")
+        url, authorization = self._site_auth(path)
         headers = {
-            "Authorization": f"Bearer {tok['accessToken']}",
+            "Authorization": authorization,
             "Accept": "text/event-stream",
             "User-Agent": DEFAULT_UA,
         }
@@ -774,7 +797,7 @@ class RunnerContext:
         if body is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         return DIRECT_OPENER.open(req, timeout=timeout)
 
     @staticmethod
@@ -804,7 +827,10 @@ class RunnerContext:
         timeout: int | None = None,
     ) -> dict[str, Any]:
         """调用 kb_e2e.js ask 执行单轮对话并解析 SSE usage/context_build/tool 事件。"""
-        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            out_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            return {"ok": False, "exitCode": 1, "error": "本轮目录已存在，重试请使用独立目录"}
         prompt_file = out_dir / "prompt.txt"
         prompt_file.write_text(prompt, encoding="utf-8")
         effective_timeout = timeout or self.timeout_ask
@@ -823,19 +849,24 @@ class RunnerContext:
         if skill:
             args.extend(["--skill", skill])
         proc_meta = self._run_kb_e2e(args)
-        res_path = out_dir / "result.json"
-        if res_path.is_file():
-            res = json.loads(res_path.read_text(encoding="utf-8"))
-        else:
-            res = {
-                "ok": False,
-                "error": proc_meta.get("error") or f"returncode={proc_meta.get('exitCode')}",
-                "stdout": proc_meta.get("rawStdout", ""),
-            }
-        events_path = out_dir / "events.json"
-        events: list[dict[str, Any]] = []
-        if events_path.is_file():
-            events = json.loads(events_path.read_text(encoding="utf-8")).get("events") or []
+        # 退出码、CLI 回执和本次两份产物必须一致。失败时不暴露可被后续用例误用的 ID。
+        if proc_meta.get("exitCode") != 0 or proc_meta.get("ok") is not True:
+            return {"ok": False, "exitCode": proc_meta.get("exitCode", 1), "error": "对话命令执行失败"}
+        try:
+            res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+            event_doc = json.loads((out_dir / "events.json").read_text(encoding="utf-8"))
+            if not isinstance(res, dict) or not isinstance(event_doc, dict) or res.get("ok") is not True:
+                raise ValueError
+            for key in ("runId", "threadId"):
+                if not res.get(key) or res[key] != proc_meta.get(key) or res[key] != event_doc.get(key):
+                    raise ValueError
+            events = event_doc.get("events")
+            if session and res["threadId"] != session:
+                raise ValueError
+            if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
+                raise ValueError
+        except (OSError, ValueError):
+            return {"ok": False, "exitCode": 1, "error": "本轮对话回执或证据缺失、不一致"}
         res["sseUsagePoints"] = extract_sse_usage_points(events)
         res["sseHasFollowup"] = any(
             e.get("type") == "CUSTOM" and e.get("name") == "follow_up_suggestions" for e in events

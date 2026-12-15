@@ -1,27 +1,17 @@
 #!/usr/bin/env python3
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime
 import json
-import os
 from pathlib import Path
 import re
 import urllib.error
 import urllib.request
 
-from local_config import load_local_config
+import local_config
+from observation_time import BEIJING, display_time
 
-load_local_config()
-
-ES_CONFIG = {
-    env: {
-        "url": os.environ.get(f"KB_ELK_{env.upper()}_URL", ""),
-        "user": os.environ.get(f"KB_ELK_{env.upper()}_USER", ""),
-        "password": os.environ.get(f"KB_ELK_{env.upper()}_PASSWORD", ""),
-        "index": os.environ.get(f"KB_ELK_{env.upper()}_INDEX", ""),
-    }
-    for env in ("prd", "test", "dev")
-}
+ES_CONFIG = local_config.ServiceConfig("KB_ELK", ("url", "user", "password", "index"))
 
 
 def make_auth_header(cfg):
@@ -37,21 +27,20 @@ def es_search(cfg, body, index_override=None):
     target_index = index_override or cfg["index"]
     url = f"{cfg['url']}/{target_index}/_search"
     data = json.dumps(body).encode()
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Authorization": make_auth_header(cfg), "Content-Type": "application/json"},
-        method="POST",
-    )
     try:
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Authorization": make_auth_header(cfg), "Content-Type": "application/json"},
+            method="POST",
+        )
         with OPENER.open(req, timeout=30) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode()[:500]
-        print(f"ERROR: HTTP {e.code} from ES: {body_text}")
+        print(f"ERROR: ELK HTTP {e.code}")
         raise SystemExit(1)
-    except urllib.error.URLError as e:
-        print(f"ERROR: Cannot reach ES at {cfg['url']}: {e.reason}")
+    except (OSError, ValueError):
+        print("ERROR: ELK 连接失败或响应无效")
         raise SystemExit(1)
 
 
@@ -173,7 +162,7 @@ def extract_host(src):
 def format_hit_line(src):
     if not isinstance(src, dict):
         return "[]"
-    ts = src.get("@timestamp", "")
+    ts = display_time(src.get("@timestamp"))
     msg = src.get("message", "")
     parts = [f"[{ts}]"]
     host = extract_host(src)
@@ -301,13 +290,15 @@ def build_parser():
     return parser
 
 
-def main():
+def main(*, config_loader=None):
     parser = build_parser()
     opts = parser.parse_args()
 
     if opts.tag is not None and not re.fullmatch(r"[A-Za-z0-9._-]+", opts.tag):
         parser.error("--tag 仅允许字母、数字、点、下划线和连字符")
 
+    if config_loader:
+        config_loader()
     cfg = ES_CONFIG[opts.env]
     target_index = opts.index or cfg.get("index", "")
     if not all(cfg.get(k) for k in ("url", "user", "password")) or not target_index:
@@ -315,7 +306,7 @@ def main():
     output_dir = Path(opts.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Using ELK env: {opts.env} ({cfg['url']}, index: {target_index})")
+    print(f"Using ELK env: {opts.env}")
     print(f"Searching ELK: keywords={opts.keywords} mode={opts.mode}")
     if opts.exclude:
         print(f"  exclude: {opts.exclude}")
@@ -326,9 +317,9 @@ def main():
     if opts.host:
         print(f"  host: {opts.host}")
     if opts.time_from:
-        print(f"  time-from: {opts.time_from}")
+        print(f"  time-from: {display_time(opts.time_from)}")
     if opts.time_to:
-        print(f"  time-to: {opts.time_to}")
+        print(f"  time-to: {display_time(opts.time_to)}")
 
     hits, total_count = fetch_logs(
         cfg,
@@ -356,7 +347,7 @@ def main():
 
     file_stem = f"elk_{opts.tag}" if opts.tag else "elk"
     elk_file = output_dir / f"{file_stem}.md"
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    now = datetime.now(BEIJING).isoformat(timespec="seconds")
     header = f"\n---\n\n## 查询 ({now})\n\n"
     header += f"- env: {opts.env}\n"
     header += f"- index: {target_index}\n"
@@ -373,9 +364,9 @@ def main():
     if opts.host:
         header += f"- host: {opts.host}\n"
     if opts.time_from:
-        header += f"- time-from: {opts.time_from}\n"
+        header += f"- time-from: {display_time(opts.time_from)}\n"
     if opts.time_to:
-        header += f"- time-to: {opts.time_to}\n"
+        header += f"- time-to: {display_time(opts.time_to)}\n"
     if hosts:
         header += f"- hosts: {hosts}\n"
     header += f"- 结果: {len(hits)}/{total_count} 条\n\n```\n"
@@ -415,4 +406,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(config_loader=local_config.load_local_config))

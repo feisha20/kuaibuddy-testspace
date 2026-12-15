@@ -68,6 +68,69 @@ class WorkspaceLintTest(unittest.TestCase):
             self.assertFalse(res_bad["ok"])
             self.assertGreaterEqual(res_bad["violationCount"], 2)
 
+    def test_standard_candidates_take_precedence_and_count_each_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / ".runtime" / "requests" / "复核" / "本次"
+            (run / "artifacts").mkdir(parents=True)
+            (run / "result.md").write_text(
+                "## 可沉淀资产建议\n[候选](artifacts/知识沉淀候选.md)\n## 知识候选\n- 旧摘要待确认\n",
+                encoding="utf-8",
+            )
+            candidate = run / "artifacts" / "知识沉淀候选.md"
+            candidate.write_text(
+                "## 候选：甲\n- 状态：待验证；记录日期与时区：2026-12-13 +08:00\n- 观察：已采纳\n"
+                "## 候选：乙\n- 状态：已采纳\n- 后续动作：待确认\n"
+                "## 候选：丙\n- 状态: 待确认; 记录日期与时区：2026-12-13 +08:00\n"
+                "## 候选：丁\n- 状态：不采纳\n"
+                "```markdown\n## 候选：示例\n- 状态：待确认\n```\n",
+                encoding="utf-8",
+            )
+            before = candidate.stat().st_mtime_ns
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(wl.main(["candidates", "--root", tmp, "--json"]), 0)
+            summary = json.loads(buf.getvalue())["candidates"]
+            self.assertEqual(summary["pendingCount"], 2)
+            self.assertEqual(summary["statusCounts"], {"待验证": 1, "待确认": 1, "已采纳": 1, "不采纳": 1})
+            self.assertEqual([(i["preview"], i["line"]) for i in summary["items"]], [("甲", 1), ("丙", 7)])
+            self.assertEqual(summary["items"][0]["sourcePath"], str(candidate.relative_to(root)))
+            self.assertEqual(candidate.stat().st_mtime_ns, before)
+
+    def test_scratch_invalid_status_and_symlink_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch = root / ".runtime" / "scratch"
+            scratch.mkdir(parents=True)
+            (scratch / "知识沉淀候选.md").write_text(
+                "## 候选：甲\n- 状态：待验证／待确认／已采纳／不采纳\n## 候选：乙\n"
+                "## 候选：丙\n- 状态：待确认\n- 状态：已采纳\n## 候选：丁\n- 状态：待确认\n",
+                encoding="utf-8",
+            )
+            external = root / "外部"
+            external.mkdir()
+            (external / "知识沉淀候选.md").write_text("## 候选：外部\n- 状态：待确认\n", encoding="utf-8")
+            linked = scratch / "链接"
+            linked.mkdir()
+            (linked / "artifacts").symlink_to(external, target_is_directory=True)
+            (scratch / "文件链接").mkdir()
+            (scratch / "文件链接" / "知识沉淀候选.md").symlink_to(external / "知识沉淀候选.md")
+            summary = wl.collect_candidates(root)
+            self.assertEqual([i["preview"] for i in summary["invalid"]], ["甲", "乙", "丙"])
+            self.assertEqual([i["preview"] for i in summary["items"]], ["丁"])
+
+    def test_legacy_candidates_exclude_closed_and_empty_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / ".runtime" / "tasks" / "回归"
+            run.mkdir(parents=True)
+            (run / "result.md").write_text(
+                "## 知识候选\n- 已采纳\n- 甲\n  - 状态：不采纳\n- 乙（待确认）\n- 无新增。\n"
+                "## 其他\n- 知识候选：丙\n- 无关正文\n", encoding="utf-8",
+            )
+            summary = wl.collect_candidates(root)
+            self.assertEqual([i["preview"] for i in summary["items"]], ["乙（待确认）", "丙"])
+
     def test_candidates_and_runtime_stats_are_strictly_readonly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

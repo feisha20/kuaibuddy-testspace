@@ -4,6 +4,21 @@ from pathlib import Path
 import shlex
 
 
+class ServiceConfig(dict):
+    """保留按配置组索引的入口，访问时才读取进程变量，避免导入时缓存其他组的凭据。"""
+
+    def __init__(self, prefix, fields):
+        super().__init__()
+        self.prefix = prefix
+        self.fields = fields
+
+    def __missing__(self, env):
+        if env not in ("prd", "test", "dev"):
+            raise KeyError(env)
+        return {key: os.environ.get(f"{self.prefix}_{env.upper()}_{key.upper()}", "")
+                for key in self.fields}
+
+
 def load_local_config():
     path = Path(__file__).resolve().parents[4] / '.env.observability'
     if not path.exists():

@@ -9,7 +9,7 @@ description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，�
 
 ## 配置与边界
 
-- Python 使用 `python3`，标准库；脚本默认读取工作区根目录 `.env.observability`（由 `.gitignore` 忽略），已有进程环境变量优先；变量名见 [config.example.env](config.example.env)。不得打印配置、密钥或 Authorization，也不从其他项目复制凭据或登录态。
+- Python 使用 `python3` 和标准库。三个脚本只在 CLI 解析参数后加载工作区根目录 `.env.observability`（由 `.gitignore` 忽略），已有进程环境变量优先，变量名见 [config.example.env](config.example.env)。导入模块、查看 `--help` 和离线测试均不加载该文件。代码调用方按授权显式加载配置后，仍可用 `LANGFUSE_CONFIG[env]` 或 `ES_CONFIG[env]` 取对应组的配置。不得打印配置、密钥或 Authorization，也不从其他项目复制凭据或登录态。
 - 用户于 2026-11-05 说明：KuaiBuddy 生产与预生产共用 Langfuse trace 和 ELK 观测信息。该说明不代表两种业务环境相同，也不自动授权访问生产数据；运行归属需结合业务环境、runId、sessionId、时间及可用环境标识核实。
 - 观测配置映射：生产环境和预生产环境均使用 `--env prd`（读取 `KB_LANGFUSE_PRD_*`、`KB_ELK_PRD_*`）；独立测试环境使用 `--env test`（读取对应 `*_TEST_*`）。`prd` 配置组不得用于越权查询生产业务数据，也不能擅自跨环境扫描；`dev` 映射需另行核实。
 - 产物输出到当前 Run 的 `artifacts/` 或 `logs/`，探索草稿放 `.runtime/scratch/`；日志、会话、提示词可能含敏感数据，访问和归档遵循工作区规则。不要输出到 Downloads 或提交 Git。
@@ -101,6 +101,9 @@ python3 .agents/skills/kb-bug-analyse/scripts/runid_probe.py --env prd --run-id 
 ```
 
 - `langfuse_fetch.py` 使用 `/api/public/v2/observations` 游标分页并区分主运行与旁路：支持 `--fields`、`--include-usage`、`--include-io`、`--format md|json|summary|all` 与 `--wait-root-end <秒>`。
+- 用 `--run-id` 时，第一步按 runId 和指定时间窗筛选，第二步按命中的 traceId 补全链路。调用前确认有权读取整条链路，补全可能包含时间窗之外或未标记 runId 的记录。日志及 Markdown 分列两次计数。摘要 JSON 的 `queryScope.matchedObservationCount` 是初筛记录数，`traceObservationCount` 是补全后记录数，使用量和错误统计按补全后的记录计算。单条 trace 摘要也保留相同字段。仅查时间窗内的 session 记录时使用 `--session-id`。
+- `runid_probe.py` 只查询指定的 `--env` 观测组。退出码 `0` 表示命中，`1` 表示该范围内查询成功且没有记录，`2` 表示查询失败或参数、配置无效。失败时无法判断有无记录。任何一种结果均不能代表其他组的情况。
+- 终端时间线、Markdown 按北京时间（`+08:00`）展示。原始 JSON 记录和 API 查询参数保留接口时区。
 - `elk_search.py` 支持 `--keywords`、`--exclude`、`--host`（多主机逗号分隔）、`--level`（多级别逗号分隔如 `WARN,ERROR`）、`--logger`（自动兼容 Logback `%logger{36}` 缩写如 `io.agentscope` -> `i.a.*`）、`--index` 覆盖索引、`--tag` 分文件输出（`elk_<tag>.md`/`.json`）与 `--summary-lines` 终端堆栈降噪摘要；缺少配置时直接报错，不自动回退其他环境。
 
 本技能不自动发送对话、执行产品测试或写入禅道。任何测试执行、生产数据访问和外部写入均按用户授权及工作区规范进行。

@@ -13,7 +13,6 @@ import argparse
 import base64
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -21,22 +20,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from local_config import load_local_config
+import local_config
+from observation_time import display_time
 
-load_local_config()
-
-# Windows 控制台默认 GBK，强制 UTF-8 避免中文/符号输出崩溃
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-LANGFUSE_CONFIG = {
-    env: {
-        "url": os.environ.get(f"KB_LANGFUSE_{env.upper()}_URL", ""),
-        "public_key": os.environ.get(f"KB_LANGFUSE_{env.upper()}_PUBLIC_KEY", ""),
-        "secret_key": os.environ.get(f"KB_LANGFUSE_{env.upper()}_SECRET_KEY", ""),
-    }
-    for env in ("prd", "test", "dev")
-}
+LANGFUSE_CONFIG = local_config.ServiceConfig("KB_LANGFUSE", ("url", "public_key", "secret_key"))
 
 V2_OBSERVATIONS_PATH = "/api/public/v2/observations"
 V4_PAGE_LIMIT = 100
@@ -103,23 +90,24 @@ def has_completed_main_root(observations):
     return any(is_main_root_obs(obs) and bool(obs.get("endTime")) for obs in observations)
 
 
+class LangfuseQueryError(RuntimeError):
+    """供调用方捕获单次查询失败，避免终止整套回归。"""
+
+
 def api_get(cfg, path, params=None):
     if not all(cfg.get(k) for k in ("url", "public_key", "secret_key")):
-        raise SystemExit("缺少当前环境的 Langfuse 配置；请检查本机环境变量。")
+        raise LangfuseQueryError("缺少当前环境的 Langfuse 配置，请检查本机环境变量。")
     url = cfg["url"] + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Authorization": make_auth_header(cfg)})
     try:
+        req = urllib.request.Request(url, headers={"Authorization": make_auth_header(cfg)})
         with OPENER.open(req, timeout=30) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        body_text = e.read().decode()[:500]
-        print(f"ERROR: HTTP {e.code} from Langfuse {path}: {body_text}", file=sys.stderr)
-        raise SystemExit(1)
-    except urllib.error.URLError as e:
-        print(f"ERROR: Cannot reach Langfuse at {cfg['url']}: {e.reason}", file=sys.stderr)
-        raise SystemExit(1)
+        raise LangfuseQueryError(f"Langfuse HTTP {e.code}") from None
+    except (OSError, ValueError):
+        raise LangfuseQueryError("Langfuse 连接失败或响应无效") from None
 
 
 def fetch_v4_observations(cfg, params):
@@ -135,24 +123,28 @@ def fetch_v4_observations(cfg, params):
         if cursor:
             p["cursor"] = cursor
         result = api_get(cfg, V2_OBSERVATIONS_PATH, p)
-        data = result.get("data") or []
-        if not data:
-            break
+        data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(data, list) or result.get("error") or not all(isinstance(row, dict) for row in data):
+            raise LangfuseQueryError("Langfuse 响应缺失有效 observations 列表")
         all_data.extend(data)
-        cursor = (result.get("meta") or {}).get("cursor")
-        if not cursor:
+        meta = result.get("meta", {})
+        if not isinstance(meta, dict):
+            raise LangfuseQueryError("Langfuse 分页信息无效")
+        cursor = meta.get("cursor")
+        if cursor is None or cursor == "":
             break
-        if cursor in seen_cursor:
-            print("WARN: cursor 重复出现，提前终止分页", file=sys.stderr)
-            break
+        if not isinstance(cursor, str) or cursor in seen_cursor:
+            raise LangfuseQueryError("Langfuse 游标无效或重复，无法确认完整结果")
         seen_cursor.add(cursor)
+    else:
+        raise LangfuseQueryError("Langfuse 达到分页上限，无法确认完整结果")
     return all_data
 
 
 def normalize_ts(ts):
     # API 要求 ISO 带 Z（已带 Z 或时区偏移则原样）
     ts = ts.strip()
-    return ts if ("Z" in ts or "+" in ts) else ts + "Z"
+    return ts if ts.endswith("Z") or "+" in ts or "-" in ts[10:] else ts + "Z"
 
 
 def default_v4_window():
@@ -309,8 +301,8 @@ def format_observation(obs):
     lines = []
     name = obs.get("name", "unnamed")
     obs_type = obs.get("type", "UNKNOWN")
-    start = obs.get("startTime", "")
-    end = obs.get("endTime", "")
+    start = display_time(obs.get("startTime"))
+    end = display_time(obs.get("endTime"))
     status = obs.get("statusMessage") or ""
     level = obs.get("level", "")
     model = obs.get("model") or obs.get("modelId") or ""
@@ -345,13 +337,23 @@ def format_observation(obs):
     return "\n".join(lines)
 
 
-def format_v4_trace(trace_id, session_id, observations, include_io=False):
+def scope_description(scope):
+    start = display_time(scope["fromStartTime"]) or "不限"
+    end = display_time(scope["toStartTime"]) or "不限"
+    return (f"runId 与时间窗（{start} ~ {end}）命中 {scope['matchedObservationCount']} 条，"
+            f"按 traceId 补全后 {scope['traceObservationCount']} 条。"
+            "下列统计按补全链路计算，可能包含窗外或未标记 runId 的记录。")
+
+
+def format_v4_trace(trace_id, session_id, observations, include_io=False, scope=None):
     # v4 无 trace 详情端点，用 observations 重建 trace 结构
     note = V4_IO_NOTE if include_io else V4_NOTE
     lines = [f"# Trace: {trace_id}", note, f"- sessionId: {session_id}"]
+    if scope:
+        lines.append("- " + scope_description(scope))
     rng = group_time_range(observations)
     if rng[0]:
-        lines.append(f"- 时间范围: {rng[0]} -> {rng[1]}")
+        lines.append(f"- 时间范围: {display_time(rng[0])} -> {display_time(rng[1])}")
     types = {}
     for obs in observations:
         types[obs.get("type", "UNKNOWN")] = types.get(obs.get("type", "UNKNOWN"), 0) + 1
@@ -374,6 +376,7 @@ def write_trace_groups(
     include_io=False,
     env_name=None,
     quiet=False,
+    query_scope=None,
 ):
     """按 traceId 分组落盘/汇总，支持 md / json / summary / all。"""
     main_groups = {tid: g for tid, g in groups.items() if is_main_run_group(g)}
@@ -389,13 +392,17 @@ def write_trace_groups(
 
     main_summaries = [summarize_trace(tid, session_id, g, run_id=run_id) for tid, g in sorted_main]
     side_summaries = [summarize_trace(tid, session_id, g, run_id=run_id) for tid, g in sorted_side]
+    if query_scope:
+        for summary in main_summaries + side_summaries:
+            summary["queryScope"] = query_scope["byTrace"][summary["traceId"]]
 
     written_main = []
     if output_dir is not None and (want_md or want_json):
         for (tid, g), summary in zip(sorted_main, main_summaries):
             if want_md:
                 f = output_dir / f"{prefix}_{tid}.md"
-                f.write_text(format_v4_trace(tid, session_id, g, include_io=include_io), encoding="utf-8")
+                f.write_text(format_v4_trace(tid, session_id, g, include_io=include_io,
+                                             scope=summary.get("queryScope")), encoding="utf-8")
                 written_main.append((tid, g, f))
                 if not quiet:
                     print(f"Written: {f}", file=log_stream)
@@ -418,7 +425,7 @@ def write_trace_groups(
             print(f"⚠ 共 {len(sorted_main)} 个主 run trace，已全部处理，请按时间对齐锁定目标：", file=log_stream)
             for tid, g in sorted_main:
                 rng = group_time_range(g)
-                print(f"   - {tid}  {rng[0]} ~ {rng[1]}  ({len(g)} observations)", file=log_stream)
+                print(f"   - {tid}  {display_time(rng[0])} ~ {display_time(rng[1])}  ({len(g)} observations)", file=log_stream)
 
     if sorted_side and output_dir is not None:
         if want_md:
@@ -428,8 +435,9 @@ def write_trace_groups(
                 f"{note}\n",
                 f"共 {len(sorted_side)} 条旁路 trace（记忆提取/上下文压缩等子调用，非主分析对象）\n",
             ]
-            for tid, g in sorted_side:
-                side_lines.append(format_v4_trace(tid, session_id, g, include_io=include_io))
+            for (tid, g), summary in zip(sorted_side, side_summaries):
+                side_lines.append(format_v4_trace(tid, session_id, g, include_io=include_io,
+                                                  scope=summary.get("queryScope")))
                 side_lines.append("\n---\n")
             side_file = output_dir / f"{prefix}_side.md"
             side_file.write_text("\n".join(side_lines), encoding="utf-8")
@@ -458,6 +466,8 @@ def write_trace_groups(
             "traces": main_summaries,
             "sideTraces": side_summaries,
         }
+        if query_scope:
+            summary_doc["queryScope"] = query_scope["total"]
         if output_dir is not None:
             sf = output_dir / f"{prefix}_summary.json"
             sf.write_text(json.dumps(summary_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -479,28 +489,42 @@ def _build_run_id_groups(cfg, opts, fields_str):
         params["fields"] = fields_str
 
     observations = fetch_v4_observations(cfg, params)
-    if not observations:
-        return {}, "", 0
-
     groups = {}
     for obs in observations:
-        groups.setdefault(obs.get("traceId", "unknown"), []).append(obs)
+        if not obs.get("traceId"):
+            raise LangfuseQueryError("runId 检索结果缺少 traceId，无法补全链路")
+        groups.setdefault(obs["traceId"], []).append(obs)
     sessions = sorted({o.get("sessionId", "") for o in observations if o.get("sessionId")})
     session_id = sessions[0] if sessions else ""
 
-    # filter 命中的 observation 可能不含根 observation，按 traceId 补齐整条 trace
+    # 初筛同时限制 runId 和时间，补全只按 traceId，两个范围不能混报。
+    def scope(matched, expanded):
+        return {
+            "fromStartTime": params.get("fromStartTime"),
+            "toStartTime": params.get("toStartTime"),
+            "matchedObservationCount": matched,
+            "traceObservationCount": expanded,
+            "summaryBasis": "expandedTrace",
+        }
+
+    by_trace = {}
     for tid in list(groups):
         trace_params = {"traceId": tid}
         if fields_str:
             trace_params["fields"] = fields_str
         full = fetch_v4_observations(cfg, trace_params)
-        if len(full) >= len(groups[tid]):
-            groups[tid] = full
+        matched_ids = {o["id"] for o in groups[tid] if o.get("id")}
+        if (len(full) < len(groups[tid]) or any(o.get("traceId") != tid for o in full)
+                or not matched_ids.issubset({o.get("id") for o in full})):
+            raise LangfuseQueryError("traceId 补全结果与初筛记录不符，无法确认完整链路")
+        by_trace[tid] = scope(len(groups[tid]), len(full))
+        groups[tid] = full
         if not session_id:
             sids = sorted({o.get("sessionId", "") for o in full if o.get("sessionId")})
             if sids:
                 session_id = sids[0]
-    return groups, session_id, len(observations)
+    total = scope(len(observations), sum(map(len, groups.values())))
+    return groups, session_id, {"total": total, "byTrace": by_trace}
 
 
 def run_by_run_id(cfg, opts, output_dir):
@@ -517,10 +541,10 @@ def run_by_run_id(cfg, opts, output_dir):
 
     t_from = normalize_ts(opts.time_from) if opts.time_from else "(不限)"
     t_to = normalize_ts(opts.time_to) if opts.time_to else "(不限)"
-    print(f"v4 模式：run_id={opts.run_id}，时间窗 {t_from} ~ {t_to}", file=log_stream)
+    print(f"v4 模式：run_id={opts.run_id}，时间窗 {display_time(t_from)} ~ {display_time(t_to)}", file=log_stream)
 
     deadline = time.monotonic() + wait_sec if wait_sec > 0 else 0.0
-    groups, session_id, raw_count = _build_run_id_groups(cfg, opts, fields_str)
+    groups, session_id, query_scope = _build_run_id_groups(cfg, opts, fields_str)
 
     if wait_sec > 0:
         while True:
@@ -538,13 +562,13 @@ def run_by_run_id(cfg, opts, output_dir):
                 )
                 break
             time.sleep(min(poll_sec, remaining))
-            groups, session_id, raw_count = _build_run_id_groups(cfg, opts, fields_str)
+            groups, session_id, query_scope = _build_run_id_groups(cfg, opts, fields_str)
 
     if not groups:
         print("ERROR: 未命中任何 observations；请核对 runId，或放宽时间窗后重试", file=sys.stderr)
         return 1
 
-    print(f"Fetched {raw_count} observations", file=log_stream)
+    print(scope_description(query_scope["total"]), file=log_stream)
     all_sessions = sorted({o.get("sessionId", "") for g in groups.values() for o in g if o.get("sessionId")})
     if len(all_sessions) > 1:
         print(f"⚠ 命中多个 sessionId: {all_sessions}", file=log_stream)
@@ -556,6 +580,7 @@ def run_by_run_id(cfg, opts, output_dir):
         prefix=f"langfuse_runId_{opts.run_id}",
         fmt=fmt,
         run_id=opts.run_id,
+        query_scope=query_scope,
         include_io=getattr(opts, "include_io", False),
         env_name=opts.env,
     )
@@ -576,9 +601,9 @@ def run_by_session_id(cfg, opts, output_dir):
     time_from = normalize_ts(opts.time_from) if opts.time_from else d_from.strftime("%Y-%m-%dT%H:%M:%SZ")
     time_to = normalize_ts(opts.time_to) if opts.time_to else d_to.strftime("%Y-%m-%dT%H:%M:%SZ")
     if not opts.time_from or not opts.time_to:
-        print(f"时间窗未全指定，未指定侧使用默认: {time_from} ~ {time_to}", file=log_stream)
+        print("时间窗未全指定，未指定侧使用默认范围", file=log_stream)
 
-    print(f"v4 模式：sessionId={opts.session_id}，时间窗 {time_from} ~ {time_to}", file=log_stream)
+    print(f"v4 模式：sessionId={opts.session_id}，时间窗 {display_time(time_from)} ~ {display_time(time_to)}", file=log_stream)
     params = {
         "sessionId": opts.session_id,
         "fromStartTime": time_from,
@@ -632,13 +657,17 @@ def build_parser():
     return parser
 
 
-def main():
+def main(*, config_loader=None):
     parser = build_parser()
     opts = parser.parse_args()
 
     if opts.format in ("md", "json", "all") and not opts.output_dir:
         parser.error(f"--format {opts.format} 需要提供 --output-dir")
 
+    if bool(opts.run_id) == bool(opts.session_id):
+        parser.error("需提供 --run-id 或 --session-id，且只能二选一")
+    if config_loader:
+        config_loader()
     cfg = LANGFUSE_CONFIG[opts.env]
     output_dir = None
     if opts.output_dir:
@@ -646,18 +675,18 @@ def main():
         output_dir.mkdir(parents=True, exist_ok=True)
 
     log_stream = sys.stderr if opts.format == "summary" else sys.stdout
-    print(f"Using Langfuse env: {opts.env} ({cfg['url']})", file=log_stream)
+    print(f"Using Langfuse env: {opts.env}", file=log_stream)
 
-    if opts.run_id and opts.session_id:
-        parser.error("--run-id 与 --session-id 只能二选一")
-
-    if opts.run_id:
-        return run_by_run_id(cfg, opts, output_dir)
-    if opts.session_id:
+    try:
+        if opts.run_id:
+            return run_by_run_id(cfg, opts, output_dir)
         return run_by_session_id(cfg, opts, output_dir)
-
-    parser.error("需提供 --run-id 或 --session-id")
+    except LangfuseQueryError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    raise SystemExit(main(config_loader=local_config.load_local_config))

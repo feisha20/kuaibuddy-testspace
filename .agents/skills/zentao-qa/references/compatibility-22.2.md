@@ -1,6 +1,6 @@
 # 禅道22.2兼容记录
 
-核实日期：2026-10-19。目标站点：`http://pm.kuaishang.cn/zentao/`。版本22.2由用户提供，工具未从服务端独立检测版本。初期仅登录和读取；此后按用户明确要求，为需求8092新增了两条用例并回读确认关联、步骤、预期及需求版本。
+核实日期为 2026-10-19，后续补充于 2026-11-12。版本 22.2 由用户提供，工具未从服务端独立检测。以下为脱敏后的历史兼容结论，适用范围限当时的实例、账号权限和测试对象。新实例须重新核实权限、配置、字段和通知行为。
 
 ## 实现依据
 
@@ -16,11 +16,9 @@
 
 ## 能力与验证层次
 
-2026-11-12后续实机验证：用户明确授权后，在当前公司实例将一条active状态Bug通过 `bug.close` 正式关闭。响应为success，工具回读及再次独立详情回读均确认status=closed、assignedTo=closed、当前账号closedBy及有效closedDate；原需求、解决字段、优先级、严重程度和类型未变化。该证据补充下述初次开发时“尚未实机验证”的状态，仅证明本次账号和对象的关闭路径；未验证其他权限、resolved状态、通知送达或产品修复。关闭说明明确未执行产品回归。
+2026-11-12 新增 `bug.close`：依据官方22.2 [Bug控制器close](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/control.php)、[关闭表单](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/config/form.php)及[Bug模型close](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/model.php)，经v2动态路由调用 `PUT /bugs/{id}/close`，仅发送comment。表单默认写入closed状态、confirmed=1、当前账号及关闭时间；模型记录Closed历史并将assignedTo设为closed。工具锁定原状态、需求和修改时间，回读关闭元数据并核对原解决字段等。初期仅核对源码及合成测试，后续实机已验证 active 状态 Bug 的关闭。回读确认 status、assignedTo 均为 closed，closedBy 和 closedDate 有效，关联需求、解决字段、优先级、严重程度和类型未变。未验证其他权限、resolved 状态或通知送达，关闭操作本身不证明产品修复。
 
-2026-11-12新增 `bug.close`：依据官方22.2 [Bug控制器close](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/control.php)、[关闭表单](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/config/form.php)及[Bug模型close](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/bug/model.php)，经v2动态路由调用 `PUT /bugs/{id}/close`，仅发送comment。表单默认写入closed状态、confirmed=1、当前账号及关闭时间；模型记录Closed历史并将assignedTo设为closed。工具锁定原状态、需求和修改时间，回读关闭元数据并核对原解决字段等。验证状态：官方源码核实及本地合成测试通过，未对公司实例执行真实关闭，权限、定制工作流、通知与接口响应尚未实机验证。
-
-| 能力 | 适配接口 | 本轮真实验证 |
+| 能力 | 适配接口 | 历史验证范围 |
 |---|---|---|
 | 登录 | POST v2/users/login | 已成功，Token不输出 |
 | 产品、项目 | GET v2/products、projects | 已成功 |
@@ -36,46 +34,37 @@
 | 新增用例 | POST v2/testcases | 已按用户要求新增两条用例并回读通过 |
 | 用例评审通过 | PUT v2/testcases/{id}/review | 已按用户确认，将新增两条用例正式评审通过并回读状态、评审人和日期 |
 | 冲刺测试主子任务创建 | POST v2/tasks，子任务传parent | 已按用户要求创建主任务与需求子任务，回读parent及isParent正确 |
-| 启动叶子测试任务 | PUT v2/tasks/{id}/start | 官方22.2源码核对及本地模拟验证；实机启动35055成功，主任务35054同步进入doing |
-| 测试单创建 | POST v2/testtasks | 本地模拟测试；公司写入未验证 |
-| 编辑Bug描述 | PUT v2/bugs/{id} | 已将92694正文按实例默认[步骤]/[结果]/[期望]模板更新，回读通过 |
-| Bug创建及创建时指派 | POST v2/bugs | 已创建调试Bug92694，回读assignedTo/responsible均linjt、bugLabel=other、story8092及构建3565 |
-| 新增逐步执行结果 | POST v1/testcases/{id}/results | 调试模拟记录65958已保存，四步pass/pass/fail/blocked及实际情况回读一致；本次响应非JSON，经只读reconcile-result核实并标记账本verified，无重发 |
-| 测试单追加关联用例 | PUT v2/testtasks/{id}/linkCase | 已追加33350、33351到测试单2624并回读条目38477、38478；原有33347、33348执行结果保留 |
-| 用户整体结果报告 | PUT v2/testtasks/batchRun | 已按用户调试授权为33351写入整体fail，记录65957；四个步骤结果留空，来源明确标注模拟数据 |
+| 启动叶子测试任务 | PUT v2/tasks/{id}/start | 实机确认子任务与主任务均进入 doing，剩余工时联动，已有消耗保持不变 |
+| 测试单创建 | POST v2/testtasks | 仅本地模拟，未验证实机写入 |
+| 编辑 Bug 描述 | PUT v2/bugs/{id} | 已按实例默认模板更新正文并回读 |
+| Bug 创建及创建时指派 | POST v2/bugs | 已用模拟缺陷核验指派、责任人、标签、需求及构建关联 |
+| 新增逐步执行结果 | POST v1/testcases/{id}/results | 已回读四步模拟结果及实际情况，非 JSON 响应经只读核实恢复账本，未重发 |
+| 测试单追加关联用例 | PUT v2/testtasks/{id}/linkCase | 已回读新增执行条目，原条目和历史结果保留 |
+| 用户整体结果报告 | PUT v2/testtasks/batchRun | 实机保存模拟整例失败，步骤结果留空 |
 
-不要使用v2 `/testtasks` 无范围列表：实机返回控制器风格的tasks等字段，和标准testtasks契约不同。本工具强制使用product/project/execution范围的列表。
+## 实例差异与复核要点
 
-HTTP入口可直连，HTTPS443端口本轮不可达；本机环境代理未能访问该站点，配置为仅本工具noProxy=true。工具保留HTTP的实际传输状态，不宣称HTTPS。
+### 连接与凭据
 
-账号密码长期使用：已按用户明确要求，将密码保存在本机忽略目录的0600配置中。2026-10-19实机验证了账号密码登录，并在客户端使用无效Token触发HTTP401，自动登录一次后成功重试只读产品查询。未以真实业务写请求验证续期。相关41项本地测试通过，覆盖只读续期、无Token登录、错误密码停止、写请求不重发、凭据范围隔离及原有测试协作流程。
+- v2 `/testtasks` 无范围列表曾返回控制器风格的 tasks 等字段，与标准 testtasks 契约不同。工具要求指定 product、project 或 execution 范围。
+- 当时仅直连 HTTP 成功，HTTPS 与代理路径未验证可用。连接方案依实例而定，按实际传输方式记录。
+- 实机验证账号密码登录，失效 Token 触发 HTTP 401 后自动登录一次并重试只读产品查询。未以真实业务写请求验证续期。离线测试覆盖错误密码停止、凭据范围隔离和写请求不重发。
 
-权限、字段必填、自定义流程会受实例配置影响。本地测试通过不代表公司写入权限和业务关联已验收；需要实际指定产品、冲刺、构建及允许的测试数据范围，才能开展写入验收。
+### 评审与任务
 
-2026-10-19补充评审兼容验证：评审接口省略reviewedDate时返回“评审时间应当为合法的日期”，工具现显式发送YYYY-MM-DD日期。失败请求经待评审状态、空评审字段和无Reviewed历史核实未生效后，保留核查证据恢复本地状态，再提交成功。需求8092下用例33350、33351已由linjt评审通过，日期2026-10-19；未产生测试执行结果。
+- 评审接口省略 reviewedDate 时返回日期校验错误，应显式发送 YYYY-MM-DD。首次失败后先核对待评审状态、空评审字段和无 Reviewed 历史，确认未生效后再恢复本地状态。成功后回读状态、评审人及日期，评审未产生执行结果。
+- 默认评审、显式保留待评审、评审超时防重与回读恢复已做离线验证。创建后自动评审的组合仅经模拟，实机分别验证了创建与评审。
+- 同一冲刺的测试主子任务已核对 parent、isParent 及指派。未指定的预计工时和截止日期留空。确认正数剩余工时后启动叶子任务并回读联动状态。跨冲刺、错误类型、已关闭父任务拦截和防重经离线验证。
 
-用户指定新增用例默认评审通过，已加入创建后的正式评审流程。当前55项本地测试通过，覆盖默认评审、显式保留待评审、评审回读失败恢复、评审超时防重及日期校验。自动创建后评审流程的组合由本地模拟验证，真实站点已分别验证创建和正式评审。
+### 关联用例与结果展示
 
-2026-10-19主子任务实机验证：冲刺857下创建测试主任务35054，创建需求8092的测试子任务35055，子任务parent=35054，父任务isParent=1，两者均指派给linjt。工具未填入未经指定的预计工时和截止日期。当前58项本地测试通过，新增父子关系校验、跨冲刺/错误类型/已关闭父任务拦截及防重复提交验证。
+- 追加用例前核对版本、范围与已有条目。整体报告 `result.report` 可独立写入整例结果。即使 API 已保存 real，[22.2 结果页](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/testtask/ui/results.html.php)仍以非空 stepResult.result 作为逐步结果和实际情况的展示条件。
+- 逐步提交 `result.submit` 已回读 pass、pass、fail、blocked 及各步模拟标记。模拟使用 simulation=true，不传真实起止时间。实测结果仍需真实时间。曾遇 POST 返回非 JSON 但结果已落库，经唯一 key、执行条目、版本和所有步骤核对后，`reconcile-result` 仅恢复本地账本为 verified，无需重发。已核对 API 与页面源码，未复查浏览器显示。
 
-启动任务防护补充：当前61项本地测试通过，覆盖正数剩余工时校验、实际开始时间、父任务联动、保留既有消耗和启动防重。用户确认剩余2小时后，2026-10-19 10:57:49实机启动任务35055成功；回读子任务与主任务35054均为doing，剩余均为2小时，已消耗均为0小时。未执行功能用例或写入执行结果。
+### 缺陷与附图
 
-2026-10-19执行流程验证：现有测试单2624原有33347、33348的历史pass结果未覆盖；追加33350、33351后，按用户明确授权写入33351的调试模拟失败结果65957（run38478）。未执行广告账户实际操作，未创建Bug，未改变工作任务消耗工时。当前70项本地测试通过，新增追加关联防覆盖、版本/范围冲突拦截、整体失败与步骤未知分离、超时防重及提交后仅回读恢复测试。逐步result.submit仍只有本地模拟验证，本次实机验证的是独立的result.report链路。
-
-2026-10-19页面反馈修正：用户截图中记录65957只有整例失败，逐步结果及实际情况显示空白。API实际已保存real，但[22.2结果页](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/testtask/ui/results.html.php)对测试结果和实际情况两列均使用非空stepResult.result作为展示条件。不能把整体报告写入成功当作逐步展示验收。
-
-按用户已授权的模拟调试，追加记录65958：四步结果分别pass、pass、fail、blocked，每步实际情况包含明确的调试模拟标记。result.submit增加simulation=true，模拟不传真实起止时间，真实结果仍要求原始时间。POST响应非JSON但结果已落库，经唯一key、run38478、version1及四步完整回读确认；reconcile-result仅修复本地账本为verified，没有再次提交。API保存已验证，展示规则已核对官方源码，未启动浏览器复查。76项本地测试通过，覆盖模拟标记、真实时间要求、来源标记丢失拦截以及响应异常后的只读账本恢复。
-
-2026-10-19 Bug登记验证：按用户明确要求，依据模拟执行记录65958登记调试Bug92694，指派给linjt。官方OpenAPI包含assignedTo，工具此前白名单漏项已补齐。公司实例额外要求bugLabel[]、responsible；首次请求因此被拒绝，完整读取产品98的264条Bug确认无同标题记录，保留拒绝及查询证据后补齐字段，以变更后的新计划创建成功。原拒绝计划和账本仍保留，不能误重跑。bugLabel用数组提交、字符串回读时按集合核对；问题责任人不等于指派人，不在Skill中默认两者永远相同。
-
-创建92694后服务端编辑器移除了重现步骤中相邻ol/p块间的一处换行，导致原严格比对报VERIFY_FAILED；工具现仅规范化相邻块间空白，保留正文和段内空格检查。同一submitted计划重跑仅回读并核验成功，无重复创建。81项本地测试通过，覆盖Bug指派、防重、负责人不一致拦截、自定义字段格式及富文本格式规范化。未启动浏览器验收；用例及执行结果的追溯编号写在Bug重现步骤，未声明原生用例外键关联。
-
-2026-10-19模板修正：用户截图指出Bug92694正文未遵循禅道默认模板。GET v2/bugs/create实机返回bug.steps为[步骤]、[结果]、[期望]三段；API创建不会自动套入网页模板，之前Agent自行排版导致偏离。现Skill明确先读实例模板、按原栏目及顺序填入正文；已仅更新92694的steps，保留模拟标识和追溯信息。首次编辑的lastEditedDate为空是合法状态，工具允许expected.lastEditedDate为空字符串，但仍严格比较当前值；有并发变更时拒绝。82项本地测试通过，新增首次编辑空时间及并发保护验证。已回读正文，未启动浏览器复查。
-
-2026-10-19详情精简修正：用户指出步骤中混入调试说明及前置条件。已将92694正文再次精简为三段：操作步骤、带简短模拟标记的异常现象、预期行为。移除详情中的独立前置条件段、调试说明和追溯清单；必要初始状态融入操作，来源关联保留在本机计划/记录。PUT仅修改steps，回读通过。Skill及命令示例已同步改正，此条取代先前将前置条件和追溯信息塞入模板栏目的做法。
-
-2026-10-19截图上传验证：依据官方22.2 OpenAPI的POST /files及[module/file/control.php](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/file/control.php) ajaxUpload，新增bug.attach，通过multipart的file/objectType/objectID原生关联截图。实机将用户上一条Bug界面截图上传至92694，生成文件480568；PNG大小393087字节与Bug.files回读一致，objectType=bug、objectID=92694。随后独立bug.update将已返回同站点图片URL插入[结果]栏目，正文回读一致。未进行浏览器显示验证，图片来源为调试Bug界面，不是广告账户功能失败的真实截图。
-
-当前90项本地测试通过，覆盖二进制multipart传输、源文件变更/大小/格式/文件名校验、目标需求约束、原生附件关联核验、超时不重传与提交后只回读。当前上传仅支持10MiB以内PNG，避免JPEG服务端压缩改变字节大小的未验证行为。图片、计划与本机凭据均不进入安装ZIP。
-
-2026-10-19正文图片故障修复：用户截图证明此前只核验附件和正文引用不足以保证图片可读。上传响应url的index.php文件read路由实机返回HTTP200的HTML页（16527字节），附件元数据webPath则返回393087字节PNG，SHA256与原图完全一致。新增read bugimage，仅从目标Bug真实附件元数据选同站点data/upload路径，不带Token、不跟随跳转，检查PNG字节及SHA256。bug.attach回读也增加相同字节核验，返回可读取的url；响应原url另存uploadUrl供诊断。已将92694的img.src改为核验后的webPath，未重复上传480568。92项本地测试通过，新增HTTP200/HTML拒绝、静态请求不发送Token、地址范围限制及图片回读失败后不重传测试。PNG字节读取与正文保存已验证；未启动浏览器复查显示。
+- 官方 OpenAPI 包含 assignedTo。该实例另要求 bugLabel[] 和 responsible。指派人和问题责任人分别核对。标签数组提交、字符串回读时按集合比较。请求被拒后，先分页核对范围内无重复对象并保存证据，再按补齐字段的新计划创建，旧计划不得重跑。
+- 服务端编辑器可能移除相邻 ol/p 块间空白。核验只规范化块间空白，保留正文和段内空格比较。已提交计划遇 VERIFY_FAILED 时仅重读核验，避免重复创建。首次编辑的 lastEditedDate 可为空字符串，仍须严格比较以识别并发变化。
+- GET v2/bugs/create 曾返回 [步骤]、[结果]、[期望] 三段模板。按实际实例的栏目和顺序填入正文，API 创建不会自动套用页面模板。将必要初始状态融入操作，模拟现象简短标注，追溯信息留在受控记录，不宣称原生外键关联。实机已核实仅更新 steps 后的正文。
+- 根据官方 22.2 OpenAPI 的 POST /files 和 [文件控制器](https://github.com/easysoft/zentaopms/blob/zentaopms_22.2_20260527/module/file/control.php) ajaxUpload，`bug.attach` 用 multipart 的 file、objectType 和 objectID 原生关联截图。回读核对附件归属、PNG 字节数和 SHA256。当前限 10 MiB 以内 PNG，未验证 JPEG 压缩。超时或回读失败时不得盲目重传。
+- 上传返回的 url 曾为 HTTP 200 的 HTML 页。附件元数据 webPath 可读取与原图一致的 PNG。`read bugimage` 仅从目标附件元数据选取同站点 data/upload 路径，不带 Token、不跟随跳转。核实后用可读地址更新正文图片引用，原上传地址留作诊断。实机已核对图片字节及正文保存，未复查浏览器显示。

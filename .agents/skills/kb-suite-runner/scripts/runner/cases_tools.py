@@ -309,7 +309,7 @@ def run_case05(ctx: RunnerContext) -> dict[str, Any]:
             "generations": lf3.get("generations", []),
         }
     except Exception as exc:
-        raw["error"] = repr(exc)
+        raw["error"] = type(exc).__name__
     finally:
         cleanup: dict[str, Any] = {"attempted": False}
         if connector_id is not None:

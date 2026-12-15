@@ -12,7 +12,7 @@
 - **用途**：只读静态检查与运行态目录统计工具（绝不修改或清理 `.runtime/` 与 Git 状态），提供以下子命令：
   - `links`：检查全仓非运行态 Markdown 相对路径链接与禁用 `file://` URL；
   - `git-hygiene`：检查 `.runtime/`、`token-*.json`、真实 `.env*`（非 `.example`）或软链接是否误被 Git 追踪；
-  - `candidates`：只读汇总 `.runtime/` 下各 Run `result.md` 尚待沉淀的知识候选；
+  - `candidates`：按[知识积累流程](../../docs/knowledge-workflow.md)逐项读取各 Run 的 `artifacts/知识沉淀候选.md`，也识别 `scratch/` 下就近记录的同名文件。仅把「待确认」「待验证」列为待办，缺失、重复或未知状态单列待核实。没有标准文件时兼容旧 `result.md` 的知识候选摘要，未标状态的旧摘要保留为待关注项。不会追踪正文链接或软链接。加 `--json` 查看分状态计数、来源和行号；
   - `runtime-stats`：只读统计 `.runtime/` 文件数、体积与 Run 数量；
   - `all`：全量执行四项只读检查（`links` 断链或 `git-hygiene` 违规时退出码为 `1`）。
 - **常用命令 & 单元测试**：

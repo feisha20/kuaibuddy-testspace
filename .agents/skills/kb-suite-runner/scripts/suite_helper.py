@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -104,11 +105,56 @@ def collect_git_info(root: Path) -> tuple[str, bool | None]:
 
 
 def format_local_timestamp() -> str:
-    """生成带冒号偏移的本地当前时间字符串（例如 2026-11-26 11:20:00 +08:00）。"""
-    now = datetime.now().astimezone()
-    tz_raw = now.strftime("%z") or "+0000"
-    tz_fmt = f"{tz_raw[:3]}:{tz_raw[3:]}" if len(tz_raw) == 5 else tz_raw
-    return f"{now.strftime('%Y-%m-%d %H:%M:%S')} {tz_fmt}"
+    """展示时间固定为北京时间。Run ID 的前缀仍使用 UTC。"""
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S +08:00")
+
+
+def _initial_files(run_dir: Path, with_report: bool) -> dict[str, str]:
+    """计划允许人工补全，执行、结果和原始报告骨架须仍未使用。"""
+    paths = ["execution.md", "result.md"]
+    if with_report:
+        paths.append("artifacts/report-data.json")
+    return {name: hashlib.sha256((run_dir / name).read_bytes()).hexdigest() for name in paths}
+
+
+def claim_run(root: Path, run_dir: Path, env: str, task_id: str | None, suite_version: str) -> None:
+    """核对 init-run 留下的身份与初始内容，在登录前排他占用且不回收启动标记。"""
+    root = root.resolve()
+    run_dir = run_dir.absolute()
+    base = root / ".runtime" / ("tasks" if task_id else "requests")
+    if run_dir.resolve() != run_dir or run_dir.parent.parent != base:
+        raise ValueError("须使用当前工作区内与任务对应的原始 Run 目录")
+    manifest = run_dir / ".run-init.json"
+    allowed = {"plan.md", "execution.md", "result.md", "logs", "screenshots", "artifacts", manifest.name}
+    if not run_dir.is_dir() or {p.name for p in run_dir.iterdir()} != allowed:
+        raise ValueError("目录未初始化、已启动或包含其他文件，须新建独立 Run")
+    for item in run_dir.iterdir():
+        if item.name in {"logs", "artifacts", "screenshots"}:
+            if not item.is_dir() or item.is_symlink():
+                raise ValueError("Run 子目录无效")
+        elif item.is_symlink() or not item.is_file() or item.stat().st_nlink != 1:
+            raise ValueError("Run 不允许链接到其他运行记录")
+    init = json.loads(manifest.read_text(encoding="utf-8"))
+    expected = {
+        "runId": run_dir.name, "runDirRelative": str(run_dir.relative_to(root)),
+        "env": env, "taskId": task_id or "无（单次请求）",
+    }
+    if not isinstance(init, dict) or any(init.get(k) != v for k, v in expected.items()):
+        raise ValueError("Run 与本次环境、任务或目录不匹配")
+    use_report = bool(init.get("reportDataPath"))
+    if use_report and init.get("suiteVersion") != suite_version:
+        raise ValueError("测试集版本与初始化骨架不匹配")
+    for name in ("logs", "screenshots", "artifacts"):
+        entries = list((run_dir / name).iterdir())
+        if name == "artifacts" and use_report:
+            if (len(entries) != 1 or entries[0].name != "report-data.json"
+                    or entries[0].is_symlink() or not entries[0].is_file() or entries[0].stat().st_nlink != 1):
+                raise ValueError("报告目录必须只有原始骨架")
+        elif entries:
+            raise ValueError("Run 内已有运行证据，须新建独立 Run")
+    if _initial_files(run_dir, use_report) != init.get("initialFiles"):
+        raise ValueError("执行记录、结果或报告已改动，禁止覆盖")
+    (run_dir / ".suite-started").touch(exist_ok=False)
 
 
 def cmd_init_run(args: argparse.Namespace) -> int:
@@ -123,6 +169,9 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         print(f"[suite_helper] 参数错误：{exc}", file=sys.stderr)
         return 2
 
+    if (root / ".runtime").resolve() != root / ".runtime":
+        print("[suite_helper] 不允许跨目录链接 .runtime", file=sys.stderr)
+        return 2
     task_id = args.task_id.strip() if args.task_id else None
     if task_id is None:
         task_dir = root / ".runtime" / "requests" / summary
@@ -140,7 +189,9 @@ def cmd_init_run(args: argparse.Namespace) -> int:
             )
             return 2
         task_root = root / ".runtime" / "tasks"
-        task_root.mkdir(parents=True, exist_ok=True)
+        if task_root.is_symlink():
+            print("[suite_helper] 不允许跨目录链接任务根目录", file=sys.stderr)
+            return 2
         existing = sorted(
             p
             for p in task_root.glob(f"{task_id}*")
@@ -152,6 +203,9 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         task_dir = existing[0] if existing else (task_root / f"{task_id}-{summary}")
         task_id_label = task_id
 
+    if task_dir.resolve() != task_dir:
+        print("[suite_helper] 不允许跨目录链接 Run 父目录", file=sys.stderr)
+        return 2
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + run_summary + "-" + secrets.token_hex(3)
     run_dir = task_dir / run_id
     try:
@@ -199,13 +253,16 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         (run_dir / sub).mkdir()
 
     report_data_rel: str | None = None
+    suite_version = None
     if args.init_report_json:
         render_mod = load_render_module(root)
+        suite_version = render_mod.parse_suite_catalog()["suiteVersion"]
         skeleton = {
             "schemaVersion": render_mod.SCHEMA_VERSION,
             "isPlaceholderDemo": False,
             "meta": {
                 "suiteId": "KB-SUITE-001",
+                "suiteVersion": suite_version,
                 "taskId": task_id_label,
                 "runId": run_id,
                 "env": args.env,
@@ -249,12 +306,44 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         "runDirRelative": str(run_dir.relative_to(root)),
         "runDir": str(run_dir),
         "reportDataPath": report_data_rel,
+        "suiteVersion": suite_version,
     }
+    manifest = {**result, "initialFiles": _initial_files(run_dir, args.init_report_json)}
+    (run_dir / ".run-init.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
-def run_quality_gates(doc: dict, source_label: str, render_mod, catalog: dict | None = None) -> list[str]:
+def _valid_evidence(ref: object, run_dir: Path | None, case_id: str) -> bool:
+    """门禁只核对本 Run 的非空证据，不把路径存在当作业务验收。"""
+    if not isinstance(ref, str) or not ref.strip():
+        return False
+    rel = Path(ref)
+    if (len(rel.parts) < 2 or rel.parts[0] not in {"artifacts", "logs", "screenshots"}
+            or ".." in rel.parts or rel.name in {"report-data.json", "report.html"}):
+        return False
+    if re.fullmatch(r"case[0-9]+", rel.parts[1]) and rel.parts[1] != case_id.lower().replace("-", ""):
+        return False
+    if run_dir is None:  # 仅对内存结构做校验，命令入口总会传入目录。
+        return True
+    path = run_dir.resolve() / rel
+    try:
+        if path.resolve() != path or not path.is_file():
+            return False
+        info = path.stat()
+        if not info.st_size or info.st_nlink != 1:
+            return False
+        if path.suffix.lower() == ".json":
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return isinstance(data, (list, dict)) and bool(data)
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def run_quality_gates(
+    doc: dict, source_label: str, render_mod, catalog: dict | None = None, *, run_dir: Path | None = None,
+) -> list[str]:
     """对单份报告 JSON 执行三道门禁检查，返回问题描述列表（空列表表示通过）。"""
     errors: list[str] = []
 
@@ -296,7 +385,7 @@ def run_quality_gates(doc: dict, source_label: str, render_mod, catalog: dict | 
         )
 
     cleanup_status = meta.get("cleanupStatus")
-    if cleanup_status is not None and cleanup_status not in VALID_CLEANUP_STATUSES:
+    if not isinstance(cleanup_status, str) or cleanup_status not in VALID_CLEANUP_STATUSES:
         errors.append(
             f"[状态一致性][{source_label}] meta.cleanupStatus 无效：{cleanup_status!r}（仅允许 {sorted(VALID_CLEANUP_STATUSES)}）"
         )
@@ -306,10 +395,33 @@ def run_quality_gates(doc: dict, source_label: str, render_mod, catalog: dict | 
         cst = case.get("status")
         steps = case.get("steps") or []
         step_statuses = [s.get("status") for s in steps if isinstance(s, dict) and s.get("status") is not None]
-        if cst == "passed" and any(st in {"failed", "blocked"} for st in step_statuses):
-            errors.append(
-                f"[状态一致性][{source_label}] {cid}.status='passed' 但 steps 存在 failed/blocked 步骤，逻辑矛盾"
-            )
+        prefix = f"[状态一致性][{source_label}] {cid}"
+        cleanup = (case.get("cleanup") or {}).get("status")
+        if cst == "passed" and cleanup is None:
+            errors.append(f"{prefix} 缺少清理状态，请明确填写或标为 unknown")
+        severity = render_mod.CLEANUP_SEVERITY
+        if cleanup and isinstance(cleanup_status, str) and severity[cleanup] > severity.get(cleanup_status, -1):
+            errors.append(f"{prefix} 清理总态优于用例清理状态")
+        if cst == "passed":
+            # 默认每一步必验。只有明确标为可选的步骤可以跳过，且不得掩盖失败或阻塞。
+            if not any(step.get("required", True) is True for step in steps):
+                errors.append(f"{prefix} 通过用例至少要有一个必验步骤")
+            for index, step in enumerate(steps, start=1):
+                required = step.get("required", True)
+                if required is False and step.get("status") == "not_run":
+                    continue
+                if type(required) is not bool or step.get("status") != "passed":
+                    errors.append(f"{prefix} 第 {index} 步未通过或必验标记无效")
+                    continue
+                if not all(isinstance(step.get(k), str) and step[k].strip() for k in ("name", "expected", "actual", "evidence")):
+                    errors.append(f"{prefix} 第 {index} 步缺失名称、预期、实际或证据")
+                elif not doc["isPlaceholderDemo"] and not _valid_evidence(step["evidence"], run_dir, cid):
+                    errors.append(f"{prefix} 第 {index} 步证据不在本次运行内、为空或不可读")
+            paths = case.get("evidencePaths", [])
+            if not doc["isPlaceholderDemo"] and (
+                not isinstance(paths, list) or any(not _valid_evidence(ref, run_dir, cid) for ref in paths)
+            ):
+                errors.append(f"{prefix} 证据索引中有无效或缺失的文件")
         if cst == "not_run" and any(st in {"passed", "failed", "blocked"} for st in step_statuses):
             errors.append(
                 f"[状态一致性][{source_label}] {cid}.status='not_run' 但 steps 存在已执行结果，逻辑矛盾"
@@ -322,6 +434,22 @@ def run_quality_gates(doc: dict, source_label: str, render_mod, catalog: dict | 
         )
 
     return errors
+
+
+def review_summary(report: dict, catalog: dict) -> str:
+    """报告可生成、功能实测通过、可供发版复核是三个不同结论。"""
+    cases = report["cases"]
+    meta = report["meta"]
+    counts = {status: sum(c["status"] == status for c in cases) for status in ("passed", "failed", "blocked")}
+    missing = len(catalog["cases"]) - sum(counts.values())
+    cleanup = meta.get("cleanupStatus", "unknown")
+    review = "条件未满足"
+    if report["isPlaceholderDemo"]:
+        review = "演示数据，不参与发版评审"
+    elif not missing and counts["passed"] == len(catalog["cases"]) and cleanup in ("passed", "not_needed"):
+        review = "全量通过，仍须按正式依据人工复核"
+    return (f"{meta['env']} 功能通过 {counts['passed']}、失败 {counts['failed']}、阻塞 {counts['blocked']}、"
+            f"未执行 {missing}，清理 {cleanup}，发版评审 {review}")
 
 
 def cmd_check_and_render(args: argparse.Namespace) -> int:
@@ -355,7 +483,8 @@ def cmd_check_and_render(args: argparse.Namespace) -> int:
         except json.JSONDecodeError as exc:
             all_errors.append(f"[JSON解析][{path}] 第 {exc.lineno} 行解析失败：{exc.msg}")
             continue
-        errs = run_quality_gates(doc, str(path), render_mod, catalog=catalog)
+        run_dir = path.parent.parent if path.parent.name == "artifacts" else path.parent
+        errs = run_quality_gates(doc, str(path), render_mod, catalog=catalog, run_dir=run_dir)
         if errs:
             all_errors.extend(errs)
         else:
@@ -367,14 +496,21 @@ def cmd_check_and_render(args: argparse.Namespace) -> int:
             print(f"  - {item}", file=sys.stderr)
         return 1
 
-    merged = render_mod.merge_payloads(payloads)
-    cases = merged.get("cases") or []
-    executed = sum(1 for c in cases if c.get("status") != "not_run")
+    try:
+        merged = render_mod.merge_payloads(payloads, compare_envs=args.compare_envs)
+    except render_mod.ValidationError as exc:
+        print(f"[suite_helper] 报告合并失败：{exc}", file=sys.stderr)
+        return 1
+    reports = merged.get("environmentReports", [merged])
+    cases = [c for report in reports for c in report["cases"]]
+    executed = sum(1 for c in cases if c.get("status") in ("passed", "failed"))
+    for report in reports:
+        print(f"[suite_helper] {review_summary(report, catalog)}")
 
     if args.check_only:
         print(
             f"[suite_helper] 三道门禁全部通过：{len(args.data)} 份输入，"
-            f"合并后 {len(cases)} 条用例记录（已执行 {executed} 项）"
+            f"共 {len(cases)} 条用例记录（已执行 {executed} 项）"
         )
         return 0
 
@@ -409,7 +545,7 @@ def cmd_check_and_render(args: argparse.Namespace) -> int:
         if not isinstance(embedded_cat, dict) or not isinstance(embedded_cat.get("cases"), list):
             raise render_mod.ValidationError("内嵌目录缺少 cases 数组")
         embedded = json.loads(match.group(2))
-        render_mod.validate_payload(embedded, f"{out_path}#embedded", catalog=catalog)
+        render_mod.validate_payload(embedded, f"{out_path}#embedded", catalog=catalog, allow_comparison=args.compare_envs)
     except (json.JSONDecodeError, render_mod.ValidationError) as exc:
         print(f"[suite_helper] 错误：落盘 HTML 内嵌 JSON 校验失败：{exc}", file=sys.stderr)
         return 1
@@ -441,6 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--suite", help="测试集 Markdown 真源路径覆盖（默认 tests/cases/KB-SUITE-001.md）")
     p_render.add_argument("--out", help="输出 HTML 路径（未设 --check-only 时必填）")
     p_render.add_argument("--template", help="HTML 模板路径覆盖")
+    p_render.add_argument("--compare-envs", action="store_true", help="相同版本的实测报告按环境独立分栏")
     p_render.add_argument("--check-only", action="store_true", help="仅执行门禁校验，不写出 HTML 文件")
 
     return parser

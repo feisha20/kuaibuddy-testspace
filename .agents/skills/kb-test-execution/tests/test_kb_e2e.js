@@ -206,3 +206,62 @@ test('apiRequest 拒绝非法方法或站外路径并正常透传站内 Bearer �
     global.fetch = original;
   }
 });
+
+test('严格缓存模式拒绝路径覆盖、强制登录，以及站外或含控制字符的路径', async () => {
+  for (const [flags, env] of [
+    [{ 'token-file': 'custom.json' }, {}],
+    [{ force: true }, {}],
+    [{}, { KB_TOKEN_FILE: 'custom.json' }],
+    [{}, { KB_TOKEN_DIR: 'custom' }],
+  ]) {
+    assert.throws(() => resolveConfig({ 'cache-only': true, ...flags }, env), /禁止强制登录和覆盖缓存路径/);
+  }
+  for (const apiPath of ['/\\other.invalid', '/\n/other.invalid']) {
+    await assert.rejects(() => apiRequest({}, {}, { method: 'GET', apiPath }), /站内相对路径/);
+  }
+});
+
+test('批量 CLI 省略 --out 时在工作区 Runtime 隔离两次证据，同次多项断言都生效', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-batch-fixture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const script = path.join(root, '.agents/skills/kb-test-execution/scripts/kb_e2e.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.copyFileSync(require.resolve('../scripts/kb_e2e.js'), script);
+  const envFile = path.join(root, '.env.test');
+  fs.writeFileSync(envFile, 'url=https://test.example.invalid\ncompanyid=demo\nusrname=fixture\npassword=dummy\n');
+  const env = { KB_ENV_FILE: envFile };
+  const cfg = require(script).resolveConfig({}, env);
+  writeTokenCache(cfg, {
+    baseUrl: cfg.baseUrl, companyId: cfg.companyId, username: cfg.username,
+    expiresAt: Date.now() + 3600_000, accessToken: 'fixture',
+  });
+  const mock = path.join(root, 'offline.cjs');
+  fs.writeFileSync(mock, String.raw`
+    global.fetch = async () => new Response(
+      'data: {"type":"TEXT_MESSAGE_CONTENT","delta":"ok"}\n' +
+      'data: {"type":"RUN_FINISHED"}\n'
+    );
+  `);
+  fs.writeFileSync(path.join(root, 'cases.jsonl'), '{"name":"demo","prompt":"test"}\n');
+  const run = (args) => require('node:child_process').spawnSync(process.execPath,
+    ['--require', mock, script, ...args, '--cache-only', '--json'], { cwd: root, env, encoding: 'utf8' });
+  const outputs = [];
+  for (let n = 0; n < 2; n++) {
+    const proc = run(['batch', 'cases.jsonl']);
+    assert.equal(proc.status, 0, proc.stderr);
+    const { passed, artifacts } = JSON.parse(proc.stdout);
+    assert.equal(passed, 1);
+    // macOS 的临时目录可能同时以 /var 和 /private/var 出现。产物须真实落在本工作区内。
+    const actualDir = fs.realpathSync(artifacts);
+    assert.equal(path.dirname(actualDir), path.join(fs.realpathSync(root), '.runtime/scratch'));
+    assert.equal(fs.statSync(artifacts).mode & 0o077, 0);
+    assert.ok(fs.existsSync(path.join(artifacts, 'demo/events.json')));
+    assert.ok(fs.existsSync(path.join(artifacts, 'summary.json')));
+    outputs.push(actualDir);
+  }
+  assert.notEqual(outputs[0], outputs[1]);
+  assert.equal(fs.readdirSync(root).some(name => name.startsWith('kb-batch-')), false);
+  const ask = run(['ask', 'test', '--expect', 'absent', '--expect', 'ok']);
+  assert.equal(ask.status, 2);
+  assert.equal(JSON.parse(ask.stdout).failures.length, 1);
+});

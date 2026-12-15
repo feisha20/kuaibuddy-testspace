@@ -1504,6 +1504,8 @@
       </div>
     </div>
 
+    <section id="comparison" class="panel-card" aria-label="跨环境比较" hidden></section>
+
     <!-- Hero Verdict + Dual Rings + Env Config & Dedicated AI Summary Panel -->
     <section class="hero-grid" aria-label="执行结论、环境配置与AI总结">
       <div class="panel-card hero-verdict-card">
@@ -2159,13 +2161,6 @@
       const CATALOG_JSON_TEXT = (document.getElementById("kb-suite-catalog") || {}).textContent || "";
       const BASE_CATALOG = safeParseJson(CATALOG_JSON_TEXT.trim()) || { suiteId: "KB-SUITE-001", domains: [], cases: [] };
 
-      function getActiveCatalog(raw) {
-        if (raw && raw.catalog && Array.isArray(raw.catalog.domains) && Array.isArray(raw.catalog.cases)) {
-          return raw.catalog;
-        }
-        return BASE_CATALOG;
-      }
-
       const STATUS_META = {
         passed: { label: "通过", pillClass: "pill-ok", order: 2 },
         failed: { label: "失败", pillClass: "pill-fail", order: 0 },
@@ -2192,6 +2187,7 @@
          ===================================================================== */
       const EMBEDDED_JSON_TEXT = document.getElementById("kb-report-data").textContent.trim();
       let currentData = safeParseJson(EMBEDDED_JSON_TEXT) || { schemaVersion: "kb-suite-001-report.v1", meta: {}, cases: [] };
+      let currentReport = currentData;
       const uiState = {
         scopeOnlyExecuted: false,
         statusFilter: null,   // null | "passed" | "failed" | "blocked" | "not_run"
@@ -2280,7 +2276,7 @@
           cleanupNote: ""
         }, (raw && raw.meta) || {});
 
-        const catalog = getActiveCatalog(raw);
+        const catalog = BASE_CATALOG;
         const catalogDomains = Array.isArray(catalog.domains) ? catalog.domains : [];
         const catalogCases = Array.isArray(catalog.cases) ? catalog.cases : [];
 
@@ -2340,7 +2336,12 @@
 
         const counts = { passed: 0, failed: 0, blocked: 0, not_run: 0 };
         for (const c of mergedCases) counts[c.status]++;
-        const executed = mergedCases.length - counts.not_run;
+        const executed = counts.passed + counts.failed;
+        // 文件拖入与内嵌数据走相同的清理判定，合并时保留前一轮未解决的清理风险。
+        const severity = ["not_needed", "passed", "unknown", "partial", "failed"];
+        const rank = (status) => severity.includes(status) ? severity.indexOf(status) : severity.indexOf("unknown");
+        meta.cleanupStatus = severity[mergedCases.reduce((worst, c) => c.status === "not_run"
+          ? worst : Math.max(worst, rank(c.cleanup && c.cleanup.status)), rank(meta.cleanupStatus))];
 
         const caseStatusMap = new Map(mergedCases.map((c) => [c.id, c.status]));
         let totalTags = 0;
@@ -2352,7 +2353,7 @@
           const tags = (Array.isArray(dom.tags) ? dom.tags : []).map((t) => {
             totalTags++;
             const st = t.caseId ? (caseStatusMap.get(t.caseId) || "not_run") : "not_run";
-            if (st !== "not_run") {
+            if (st === "passed" || st === "failed") {
               verifiedTags++;
               domExec++;
             }
@@ -2377,6 +2378,8 @@
 
         return {
           isPlaceholderDemo: Boolean(raw && raw.isPlaceholderDemo),
+          previewOnly: Boolean(raw && raw.previewOnly),
+          cleanupVerified: ["passed", "not_needed"].includes(meta.cleanupStatus),
           meta,
           cases: mergedCases,
           counts,
@@ -2395,9 +2398,48 @@
       /* =====================================================================
          Rendering
          ===================================================================== */
+      function renderComparison(reports, selected) {
+        const panel = document.getElementById("comparison");
+        panel.hidden = !reports;
+        panel.innerHTML = "";
+        if (!reports) return;
+        const models = reports.map(normalizeReport);
+        const labels = models.map((m) => ENV_BADGE_MAP[m.meta.env].text);
+        const row = (name, cell) => `<tr><th scope="row">${escHtml(name)}</th>${models.map((m, i) =>
+          `<td data-label="${escHtml(labels[i])}">${cell(m)}</td>`).join("")}</tr>`;
+        panel.innerHTML = `
+          <h2 class="section-kicker">跨环境比较 · 各环境独立统计</h2>
+          <div class="filter-group" style="margin:10px 0">切换下方报告
+            ${labels.map((label, i) => `<button type="button" class="btn" data-env-index="${i}" aria-pressed="${i === selected}">${escHtml(label)}</button>`).join("")}
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-label="功能和清理状态对照">
+            <table><thead><tr><th>用例</th>${labels.map((label) => `<th scope="col">${escHtml(label)}</th>`).join("")}</tr></thead><tbody>
+              ${row("功能", (m) => `通过 ${m.counts.passed} · 失败 ${m.counts.failed} · 阻塞 ${m.counts.blocked} · 未执行 ${m.counts.not_run}`)}
+              ${row("清理", (m) => CLEANUP_LABEL[m.meta.cleanupStatus])}
+              ${BASE_CATALOG.cases.map((def, index) => row(def.id, (m) => {
+                const c = m.cases[index];
+                const status = STATUS_META[c.status];
+                return `<span class="pill ${status.pillClass}">${status.label}</span>
+                  <small style="overflow-wrap:anywhere">${escHtml(c.sourceRunId || "")}</small>`;
+              })).join("")}
+            </tbody></table>
+          </div>`;
+      }
+
+      document.getElementById("comparison").addEventListener("click", (e) => {
+        const button = e.target.closest("[data-env-index]");
+        if (!button) return;
+        const index = Number(button.dataset.envIndex);
+        renderAll(currentReport, { resetScope: true, index });
+        document.querySelector(`[data-env-index="${index}"]`).focus({ preventScroll: true });
+      });
+
       function renderAll(raw, options) {
-        currentData = raw;
-        const model = normalizeReport(raw);
+        currentReport = raw;
+        const selected = (options && options.index) || 0;
+        renderComparison(raw.environmentReports, selected);
+        currentData = raw.environmentReports ? raw.environmentReports[selected] : raw;
+        const model = normalizeReport(currentData);
         if (!uiState.autoInitializedScope || (options && options.resetScope)) {
           uiState.scopeOnlyExecuted = model.executed > 0 && model.executed < model.totalCases;
           uiState.statusFilter = null;
@@ -2422,22 +2464,25 @@
         const envCfg = ENV_BADGE_MAP[model.meta.env] || { text: String(model.meta.env || "ENV").toUpperCase(), cls: "pill" };
         let scopeText = "模板预览（未执行）";
         let scopeCls = "pill-notrun";
-        if (model.executed === 1) {
+        const selected = model.executed + model.counts.blocked;
+        if (selected === 1) {
           const single = model.cases.find((c) => c.status !== "not_run");
           scopeText = `单用例专项 · ${single ? single.id : `1/${model.totalCases}`}`;
           scopeCls = "pill-brand";
-        } else if (model.executed > 1 && model.executed < model.totalCases) {
-          scopeText = `局部组合 · ${model.executed}/${model.totalCases} 用例`;
+        } else if (selected > 1 && selected < model.totalCases) {
+          scopeText = `局部组合 · ${selected}/${model.totalCases} 用例`;
           scopeCls = "pill-brand";
-        } else if (model.executed === model.totalCases) {
+        } else if (selected === model.totalCases) {
           scopeText = `全量回归 · ${model.totalCases}/${model.totalCases} 用例`;
-          scopeCls = "pill-ok";
+          scopeCls = "pill-brand";
         }
 
         badgesEl.innerHTML = [
           `<span class="pill ${envCfg.cls}">${escHtml(envCfg.text)}</span>`,
           `<span class="pill ${scopeCls}">${escHtml(scopeText)}</span>`,
-          model.isPlaceholderDemo ? `<span class="pill pill-block">演示数据</span>` : ""
+          `<span class="pill ${model.cleanupVerified ? "pill-ok" : "pill-block"}">清理 · ${CLEANUP_LABEL[model.meta.cleanupStatus]}</span>`,
+          model.isPlaceholderDemo ? `<span class="pill pill-block">演示数据</span>` :
+            model.previewOnly ? `<span class="pill pill-block">导入预览 · 证据未核实</span>` : ""
         ].join("");
 
         document.getElementById("preview-banner").hidden = !model.isPlaceholderDemo;
@@ -2449,7 +2494,7 @@
         const verdictPill = document.getElementById("verdict-pill");
         const verdictSummary = document.getElementById("verdict-summary");
 
-        if (executed === 0) {
+        if (!executed && !counts.blocked) {
           verdictTitle.textContent = "尚无已执行用例结果";
           verdictPill.className = "pill pill-notrun";
           verdictPill.textContent = "待执行";
@@ -2458,12 +2503,17 @@
           verdictTitle.textContent = `发现 ${counts.failed} 项失败用例`;
           verdictPill.className = "pill pill-fail";
           verdictPill.textContent = "存在失败";
-          verdictSummary.textContent = `本次共执行 ${executed}/${totalCases} 个用例（通过 ${counts.passed}、失败 ${counts.failed}、阻塞 ${counts.blocked}），未执行的 ${counts.not_run} 项不计入失败。`;
+          verdictSummary.textContent = `已执行 ${executed}/${totalCases} 项，通过 ${counts.passed}、失败 ${counts.failed}。另有 ${counts.blocked} 项阻塞、${counts.not_run} 项未执行。`;
         } else if (counts.blocked > 0) {
           verdictTitle.textContent = `无失败，但存在 ${counts.blocked} 项阻塞`;
           verdictPill.className = "pill pill-block";
-          verdictPill.textContent = "部分阻塞";
-          verdictSummary.textContent = `已执行 ${executed}/${totalCases} 个用例中 ${counts.passed} 项通过、${counts.blocked} 项因前置条件或环境原因阻塞。`;
+          verdictPill.textContent = executed ? "部分阻塞" : "执行阻塞";
+          verdictSummary.textContent = `已执行 ${executed}/${totalCases} 项，通过 ${counts.passed} 项。另有 ${counts.blocked} 项阻塞。`;
+        } else if (!model.cleanupVerified) {
+          verdictTitle.textContent = "已测功能通过，清理待核实";
+          verdictPill.className = "pill pill-block";
+          verdictPill.textContent = CLEANUP_LABEL[model.meta.cleanupStatus];
+          verdictSummary.textContent = `功能通过 ${counts.passed}/${totalCases} 项，未执行 ${counts.not_run} 项。请核查清理台账与残留。`;
         } else {
           const label = executed === 1 ? "单用例专项全部通过" : (executed < totalCases ? "局部执行全部通过" : "全量回归全部通过");
           verdictTitle.textContent = label;
@@ -2570,11 +2620,11 @@
         const ptsText = m.pointsConsumed != null ? `${m.pointsConsumed} 积分` : "未统计积分";
         const domainCount = model.domainStats.length;
         const uncoveredDomains = model.domainStats.filter((d) => d.executed === 0).map((d) => d.name);
-        const gapLine = uncoveredDomains.length > 0
-          ? `尚有 ${counts.not_run} 项未执行，待覆盖「${uncoveredDomains.join("」「")}」（未执行不计入失败）。`
-          : `全集 ${domainCount} 大能力域 ${totalTags}/${totalTags} 项核心能力均已完成验证。`;
+        const gapLine = counts.not_run || counts.blocked
+          ? `未执行 ${counts.not_run} 项，阻塞 ${counts.blocked} 项。${uncoveredDomains.length ? "待覆盖「" + uncoveredDomains.join("」「") + "」。" : ""}`
+          : `本次覆盖 ${domainCount} 个能力域，${model.passedTags}/${totalTags} 项能力通过。`;
 
-        if (executed === 0) {
+        if (!executed && !counts.blocked) {
           const initTargets = model.cases.slice(0, 2).map((c) => {
             const lbl = caseLabelOf(c);
             return lbl ? `${c.id}（${lbl}）` : c.id;
@@ -2606,7 +2656,7 @@
         const failedCases = model.cases.filter((c) => c.status === "failed");
         const blockedCases = model.cases.filter((c) => c.status === "blocked");
         const executedCases = model.cases.filter((c) => c.status !== "not_run");
-        const passPct = Math.round((counts.passed / executed) * 100);
+        const passPct = executed ? Math.round((counts.passed / executed) * 100) : null;
         const coveredDomains = model.domainStats.filter((d) => d.executed > 0).map((d) => d.name);
 
         const slowest = executedCases.reduce((best, c) => {
@@ -2680,7 +2730,7 @@
 
           return {
             tone: "tone-block",
-            headline: `已执行 ${executed}/${totalCases} 项用例：${counts.passed} 项通过、${counts.blocked} 项受环境前置条件阻塞（${blockedIds}）。`,
+            headline: `已执行 ${executed}/${totalCases} 项用例：${counts.passed} 项通过、${counts.blocked} 项阻塞（${blockedIds}）。`,
             sections: [
               { title: "核心结论", items: capItems },
               costSection,
@@ -2712,7 +2762,7 @@
           const nextTargets = orderedTargets.slice(0, 2);
           recommendation = `其余 ${counts.not_run} 项用例本次未执行；全量回归建议优先补测 ${nextTargets.join(" 与 ")}。`;
         } else {
-          recommendation = `全量 ${totalCases}/${totalCases} 项用例（${totalTags}/${totalTags} 项能力）均已验证通过，满足发布放行条件。`;
+          recommendation = "回归功能检查通过，发版仍需按正式验收标准评审。";
         }
 
         return {
@@ -2734,7 +2784,9 @@
         if (!card || !secContainer) return;
 
         const auto = buildAutoAiSummary(model);
-        const explicit = model.aiSummary;
+        // 旧报告中的人工结论可能与复测、遗漏或清理状态矛盾。
+        const explicit = model.cleanupVerified && !model.isPlaceholderDemo && !model.previewOnly && model.counts.passed === model.totalCases
+          ? model.aiSummary : null;
         const hasExplicitSections = Boolean(explicit && Array.isArray(explicit.sections) && explicit.sections.length);
         const hasExplicitHighlights = Boolean(explicit && Array.isArray(explicit.highlights) && explicit.highlights.length);
         const hasExplicit = Boolean(explicit && (explicit.headline || hasExplicitSections || hasExplicitHighlights || explicit.recommendation));
@@ -2747,7 +2799,13 @@
         } else if (hasExplicitHighlights) {
           sections = [{ title: "核心分析要点", items: explicit.highlights }];
         }
-        const rec = (hasExplicit && explicit.recommendation) || auto.recommendation;
+        let rec = auto.recommendation;
+        if (!model.cleanupVerified) {
+          rec = `清理状态为「${CLEANUP_LABEL[model.meta.cleanupStatus]}」。处理残留并复核基线后再评审发版。`;
+          if (auto.tone === "tone-ok") auto.tone = "tone-block";
+        }
+        if (model.previewOnly) rec = "仅预览导入数据。请在原运行目录核验证据文件及报告门禁。";
+        if (model.isPlaceholderDemo) rec = "演示数据仅供查看报告结构，不参与发版评审。";
 
         card.className = `panel-card hero-ai-card ${auto.tone}`;
         if (banner) banner.className = `ai-verdict-banner ${auto.tone}`;
@@ -2864,7 +2922,7 @@
 
         const q = uiState.searchQuery.trim().toLowerCase();
         const filtered = model.cases.filter((c) => {
-          if (uiState.scopeOnlyExecuted && c.status === "not_run") return false;
+          if (uiState.scopeOnlyExecuted && !["passed", "failed"].includes(c.status)) return false;
           if (uiState.statusFilter && c.status !== uiState.statusFilter) return false;
           if (uiState.domainFilter && c.domainId !== uiState.domainFilter) return false;
           if (uiState.tagFilter && !c.tags.includes(uiState.tagFilter)) return false;
@@ -2920,6 +2978,7 @@
                 </div>
               </summary>
               <div class="case-body">
+                ${c.sourceRunId ? `<div class="note-box">来源 Run · <span class="mono">${escHtml(c.sourceRunId)}</span></div>` : ""}
                 ${c.status === "not_run" ? renderNotRunBody(c) : renderExecutedBody(c, mChips)}
               </div>
             </details>
@@ -3085,6 +3144,8 @@
         bodyEl.innerHTML = `
           <div class="note-box"><strong>测试目标：</strong>${escHtml(c.goal)}</div>
           <div class="note-box"><strong>本次结论：</strong>${escHtml(c.summary || "未执行")}</div>
+          <div class="note-box"><strong>来源 Run</strong> · ${escHtml(c.sourceRunId || model.meta.runId)}<br>
+            <strong>测试集版本</strong> · ${escHtml(model.meta.suiteVersion || "历史报告未记录")}</div>
           <div class="tele-item">
             <div class="tele-label">能力标签</div>
             <div class="tag-cloud" style="margin-top:4px;">${c.tags.map((t) => `<span class="pill mono">#${escHtml(t)}</span>`).join("")}</div>
@@ -3377,16 +3438,16 @@
 
       document.getElementById("btn-print").addEventListener("click", () => window.print());
       document.getElementById("btn-export-json").addEventListener("click", () => {
-        const blob = new Blob([JSON.stringify(currentData, null, 2)], { type: "application/json;charset=utf-8" });
-        downloadBlob(blob, `kb-suite-001-${(currentData.meta && currentData.meta.runId) || "data"}.json`);
+        const blob = new Blob([JSON.stringify(currentReport, null, 2)], { type: "application/json;charset=utf-8" });
+        downloadBlob(blob, `kb-suite-001-${(currentReport.meta && currentReport.meta.runId) || "comparison"}.json`);
       });
 
       document.getElementById("btn-export-filled-html").addEventListener("click", () => {
         const clone = document.documentElement.cloneNode(true);
         const slot = clone.querySelector("#kb-report-data");
-        slot.textContent = JSON.stringify(currentData, null, 2).replace(/<\//g, "<\\/");
+        slot.textContent = JSON.stringify(currentReport, null, 2).replace(/<\//g, "<\\/");
         const html = "<!DOCTYPE html>\n" + clone.outerHTML;
-        downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `kb-suite-001-${(currentData.meta && currentData.meta.runId) || "report"}.html`);
+        downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `kb-suite-001-${(currentReport.meta && currentReport.meta.runId) || "comparison"}.html`);
       });
 
       document.getElementById("btn-restore-embedded").addEventListener("click", () => {
@@ -3415,10 +3476,33 @@
         const reader = new FileReader();
         reader.onload = () => {
           const parsed = safeParseJson(String(reader.result || ""));
-          if (!parsed || parsed.schemaVersion !== "kb-suite-001-report.v1" || !Array.isArray(parsed.cases)) {
-            showToast("JSON 格式不符合 kb-suite-001-report.v1 规范");
+          if (!parsed || parsed.schemaVersion !== "kb-suite-001-report.v1" || !Array.isArray(parsed.cases)
+              || "environmentReports" in parsed || typeof parsed.isPlaceholderDemo !== "boolean"
+              || !parsed.meta || parsed.meta.suiteId !== BASE_CATALOG.suiteId
+              || !Object.hasOwn(ENV_BADGE_MAP, parsed.meta.env)
+              || (BASE_CATALOG.suiteVersion && parsed.meta.suiteVersion && parsed.meta.suiteVersion !== BASE_CATALOG.suiteVersion)) {
+            showToast("请加载同一测试集版本的单环境报告。跨环境比较需用命令行分别校验。");
             return;
           }
+          const seen = new Set();
+          for (const item of parsed.cases) {
+            if (!item || !BASE_CATALOG.cases.some(c => c.id === item.id) || seen.has(item.id)
+                || !Object.hasOwn(STATUS_META, item.status)) {
+              showToast("用例编号重复、未登记或状态无效。");
+              return;
+            }
+            seen.add(item.id);
+            if (item.status === "passed" && (!Array.isArray(item.steps)
+                || !item.steps.some(s => s && (s.required === undefined || s.required === true))
+                || !item.steps.every(s => s && ((s.required === false && s.status === "not_run")
+                    || (s.status === "passed" && ["name", "expected", "actual", "evidence"]
+                      .every(key => typeof s[key] === "string" && s[key].trim())))))) {
+              showToast("通过用例须有已通过的必验步骤和证据引用。");
+              return;
+            }
+          }
+          // 文件选择器不能读取相邻证据，手工导入只供预览。
+          parsed.previewOnly = true;
           renderAll(parsed, { resetScope: true });
           selectTab(tabs[0], false);
           showToast(`已加载 ${parsed.cases.length} 个用例数据`);
@@ -3548,7 +3632,7 @@
                   ]
                 }
               ],
-              recommendation: `全量 ${catCases.length}/${catCases.length} 用例通过，满足当前版本回归放行标准。`
+              recommendation: "演示数据仅供查看报告结构，不参与发版评审。"
             },
             notes: {
               facts: [`全量 ${catCases.length}/${catCases.length} 用例（${catTagCount}/${catTagCount} 能力标签）全部覆盖通过。`],

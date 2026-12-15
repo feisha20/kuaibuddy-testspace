@@ -15,10 +15,13 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+if str(SKILL_DIR / "tests") not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR / "tests"))
 
 import render_suite_report as rsr  # noqa: E402
 import run_suite  # noqa: E402
 import suite_helper  # noqa: E402
+from test_core_cleanup import sample_case03, sample_case04  # noqa: E402
 from runner import (  # noqa: E402
     ALL_CASE_IDS,
     evaluate_case01,
@@ -105,11 +108,11 @@ class SuiteRunnerTest(unittest.TestCase):
         self.assertEqual(len(stages), 3)
         self.assertEqual(stages[0]["mode"], "parallel_lanes")
         stage1_cases = [c for lane in stages[0]["lanes"] for c in lane["cases"]]
-        for isolated in ("CASE-03", "CASE-05", "CASE-08", "CASE-09"):
+        for isolated in ("CASE-03", "CASE-05", "CASE-06", "CASE-08", "CASE-09"):
             self.assertNotIn(isolated, stage1_cases)
-        self.assertEqual(len(stage1_cases), 6)
+        self.assertEqual(len(stage1_cases), 5)
         self.assertEqual(stages[1]["mode"], "serial_state_mutating")
-        self.assertEqual(stages[1]["lanes"][0]["cases"], ["CASE-03", "CASE-05", "CASE-09"])
+        self.assertEqual(stages[1]["lanes"][0]["cases"], ["CASE-03", "CASE-05", "CASE-06", "CASE-09"])
         self.assertEqual(stages[2]["mode"], "serial_exclusive")
         self.assertEqual(stages[2]["lanes"][0]["cases"], ["CASE-08"])
 
@@ -186,35 +189,7 @@ class SuiteRunnerTest(unittest.TestCase):
                 "verifyB": {"ok": True, "runId": "rvb", "answer": "完成压缩验证", "generations": [{"hit_rate": 99.1}]},
             }
         )
-        c03 = evaluate_case03(
-            {
-                "startedAt": "2026-11-28 09:00:00 +08:00",
-                "durationMs": 4000,
-                "totalPoints": 2.0,
-                "turns": [
-                    {"label": "session-a-1", "ok": True, "threadId": "ta", "runId": "ra1", "lfTools": [{"name": "memory_save"}]},
-                    {"label": "session-a-2", "ok": True, "threadId": "ta", "runId": "ra2", "lfTools": [{"name": "read_file"}, {"name": "delete_schedule"}]},
-                    {"label": "session-b-1", "ok": True, "threadId": "tb", "runId": "rb1", "sysPromptHasMem": True, "answer": "祝您顺心【售后小助手-8848】", "lfTools": []},
-                    {"label": "session-b-2", "ok": True, "threadId": "tb", "runId": "rb2", "lfTools": [{"name": "memory_read"}, {"name": "memory_delete"}]},
-                ],
-            }
-        )
-        c04 = evaluate_case04(
-            {
-                "startedAt": "2026-11-28 09:00:00 +08:00",
-                "durationMs": 4000,
-                "threadId": "t04",
-                "totalPoints": 1.5,
-                "turn1": {"ok": True, "runId": "r41", "hasAgentSpawn": False, "lfTools": [{"name": "save_to_library"}, {"name": "save_to_library"}]},
-                "turn2": {"ok": True, "runId": "r42", "answer": "中央数字为 8848", "lfTools": [{"name": "analyze_image", "level": "DEFAULT", "output": "8848"}]},
-                "libraryItems": [
-                    {"fileName": "case04_vision.png", "_downloadStatus": 200, "_downloadBytes": 1200},
-                    {"fileName": "case04_report.md", "_downloadStatus": 200, "_downloadBytes": 120},
-                ],
-                "cleanup": [{"attachmentId": "a1"}, {"attachmentId": "a2"}],
-                "libraryAfter": {"data": []},
-            }
-        )
+        c03, c04 = sample_case03(), sample_case04()
         c05 = evaluate_case05(
             {
                 "startedAt": "2026-11-28 09:00:00 +08:00",
@@ -235,13 +210,13 @@ class SuiteRunnerTest(unittest.TestCase):
             {
                 "startedAt": "2026-11-28 09:00:00 +08:00",
                 "durationMs": 6000,
-                "taskId": 586,
+                "taskId": 586, "ownershipVerified": True,
                 "totalPoints": 2.0,
-                "turn1": {"ok": True, "threadId": "t06", "runId": "r61", "tools": ["create_schedule", "list_schedules"]},
-                "turn2": {"ok": True, "runId": "r62", "tools": [{"name": "update_schedule_info"}, {"name": "pause_schedule"}, {"name": "list_schedules"}, {"name": "resume_schedule"}]},
-                "turn3": {"ok": True, "runId": "r63", "tools": ["update_schedule_frequency"]},
-                "turn4": {"ok": True, "runId": "r64", "tools": ["delete_schedule", "list_schedules"]},
-                "step4": {"cronTriggered": True, "execStatus": "success", "schedThreadId": "sched_abc", "messagesText": "KB-SUITE-SCHED-OK-8848", "hasMemoryIndex": False, "mountedScheduleTools": [], "mountedMemoryTools": []},
+                "turn1": {"ok": True, "verified": True, "threadId": "t06", "runId": "r61", "tools": ["create_schedule", "list_schedules"]},
+                "turn2": {"ok": True, "verified": True, "runId": "r62", "tools": ["update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"]},
+                "turn3": {"ok": True, "verified": True, "runId": "r63", "tools": ["update_schedule_frequency"]},
+                "turn4": {"ok": True, "verified": True, "runId": "r64", "tools": ["delete_schedule", "list_schedules"]},
+                "step4": {"cronTriggered": True, "execStatus": "success", "schedThreadId": "sched_abc", "answerMatched": True, "hasMemoryIndex": False, "mountedScheduleTools": [], "mountedMemoryTools": []},
                 "cleanup": {"absentAfter": True, "baselineIntact": True},
             }
         )
@@ -332,11 +307,11 @@ class SuiteRunnerTest(unittest.TestCase):
         self.assertEqual(
             evaluate_case06(
                 {
-                    "taskId": 101,
-                    "turn1": {"ok": True, "tools": ["create_schedule", "list_schedules"]},
-                    "turn2": {"ok": True, "tools": [{"name": "update_schedule_info"}, {"name": "pause_schedule"}, {"name": "list_schedules"}, {"name": "resume_schedule"}]},
-                    "turn3": {"ok": True, "tools": ["update_schedule_frequency"]},
-                    "turn4": {"ok": True, "tools": ["delete_schedule", "list_schedules"]},
+                    "taskId": 101, "ownershipVerified": True,
+                    "turn1": {"ok": True, "verified": True, "tools": ["create_schedule", "list_schedules"]},
+                    "turn2": {"ok": True, "verified": True, "tools": ["update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"]},
+                    "turn3": {"ok": True, "verified": True, "tools": ["update_schedule_frequency"]},
+                    "turn4": {"ok": True, "verified": True, "tools": ["delete_schedule", "list_schedules"]},
                     "step4": {"cronTriggered": False},
                     "cleanup": {"absentAfter": True, "baselineIntact": True},
                 }

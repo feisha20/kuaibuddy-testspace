@@ -215,6 +215,21 @@
 - 最近核对日期：2026-12-08
 - 失效条件或复核提示：后续建立自动化的“预生产→生产”强制发布门禁及双环境 Skill／配置自动同步机制后复核
 
+## K-016：`dev1.15` 主对话原生多模态识图机制、`analyze_image` 收敛定位及 Langfuse 无图块排查口径
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋测试环境实测）
+- 适用模块与版本：`service-agent`（`origin/dev1.15` 提交 `51165ce0` 及之后版本，含 `AgentMessageConverter.java`、`MediaInputFormatter.java`、`ImageMessageProcessor.java`、`VisionTool.java`）
+- 适用条件：验证或排查图片识别链路、工具调用情况，以及在 Langfuse / DBX / ELK 中核对多模态输入是否生效时
+- 结论或建议：
+  1. **当轮用户图片直入主对话多模态上下文**：`dev1.15` 起，用户当轮消息附带的 `image/*` 附件由 `AgentMessageConverter` 转为 `ImageBlock`（轻量内部引用）并与 `附件信息：{...}` 文本相邻拼入用户消息；出站发请求前由 `MediaInputFormatter` 与 `ImageMessageProcessor` 实时鉴权拉图并编码为多模态图片块直接送给主对话模型，**无需调用 `analyze_image`**，也不会触发外部独立视觉模型调用。
+  2. **`analyze_image` 工具名保留但收敛为“按需载图工具”**：工具清单中仍会注册 `analyze_image`，但其内部已移除外部视觉模型问答逻辑，仅用于按需将**视频采样帧、历史被折叠图片或工作区本地图片**加载为 `TextBlock + ImageBlock` 注入主对话上下文，由主对话模型自行视觉理解。测试或排查时，不能仅因工具列表里仍见 `analyze_image` 就误判“旧版识图工具未移除”。
+  3. **Langfuse `GENERATION.input` 不展开图片块的排查口径**：由于图片出站编码发生在 `MediaInputFormatter` 格式化阶段且不回写 `AgentState`，Langfuse 采集的 `GENERATION.input` 用户消息中可能仅展示文本和 `附件信息` JSON，看不到图片块本身。核实是否真正走主模型原生多模态识图时，应按四维交叉验证：① Langfuse 确认 `tools.sequence` 为空且无旁路视觉 trace；② `session_model_call_usage` 确认仅有主对话模型（及可选 `FOLLOWUP`）记录、无独立视觉模型计费；③ 核对主模型推理链/回复与图片细节匹配度及输入 token 规模；④ 结合 ELK 检查无 `TOOLS` 阶段且 `MODEL_CALL -> MODEL_HTTP` 存在合理图片出站准备耗时。
+- 依据：`service-agent` `origin/dev1.15` 提交 `51165ce0`（`refactor(vision): 切换主对话原生识图并将 analyze_image 收敛为按需载图工具`）；`2026-12-14` 测试环境脱敏实测（`run_id=c2bc6e5cfe5c40e88cd58d8ed52a7f9a`，主模型 `deepseek-v4.1-flash-1017` 在 0 工具调用、0 独立视觉模型调用下准确识别英语词汇表图片及排版细节，`session_model_call_usage` 仅主模型与 `FOLLOWUP` 两条记录）
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)
+- 确认人：用户确认沉淀（2026-12-14）
+- 最近核对日期：2026-12-14
+- 失效条件或复核提示：后续若彻底删除 `analyze_image` 工具、变更图片出站折叠/编码策略，或 Langfuse/AgentScope 支持直接上报序列化 `ImageBlock` 时复核
+
 ## 知识条目模板（不是已确认知识）
 
 ```markdown

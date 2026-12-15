@@ -9,11 +9,11 @@ import json
 import re
 import secrets
 import time
-from typing import Any
+from typing import Any, Iterator
 import urllib.error
 import urllib.parse
 
-from .common import CST, RunnerContext, extract_records, extract_sse_usage_points, now_local_str, unpack_zip_texts
+from .common import CST, RunnerContext, extract_records, extract_sse_usage_points, maintenance_blocker, now_local_str, unpack_zip_texts
 
 
 # ---------------------------------------------------------------------------
@@ -21,70 +21,207 @@ from .common import CST, RunnerContext, extract_records, extract_sse_usage_point
 # ---------------------------------------------------------------------------
 
 
+_SCHEDULE_API = "/web/agent/api/v1/schedule/"
+_INITIAL = "KB-SUITE-06-初版"
+_RENAMED = "KB-SUITE-06-更新版"
+_MARKER = "KB-SUITE-SCHED-OK-8848"
+_TURN_TOOLS = (
+    ["create_schedule", "list_schedules"],
+    ["update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"],
+    ["update_schedule_frequency"],
+    ["delete_schedule", "list_schedules"],
+)
+
+
+class _ScheduleBlocked(Exception):
+    """证据不足时停止调度操作。仅使用固定文案，避免暴露接口原文。"""
+
+
+class _ScheduleFailure(Exception):
+    """已有明确失败证据。"""
+
+
+def _schedule_data(resp):
+    if (not isinstance(resp, dict) or resp.get("code") != 8 or resp.get("success", True) is not True
+            or resp.get("ok", True) is not True or not 200 <= resp.get("httpStatus", 200) < 300):
+        raise _ScheduleBlocked("定时任务接口未成功")
+    return resp.get("data")
+
+
+def _schedule_pages(ctx, endpoint, size):
+    """按 RespByPage 读取；接口未提供总数时，以不足一页为终点。"""
+    received = 0
+    expected = None
+    for page in range(1, 1001):
+        data = _schedule_data(ctx.api_json("POST", _SCHEDULE_API + endpoint, {"pageNum": page, "pageSize": size}))
+        rows = data.get("resultlist") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise _ScheduleBlocked("定时任务分页明细缺失")
+        if int(data.get("pageNum", data.get("curPage", page))) != page:
+            raise _ScheduleBlocked("定时任务页码错位")
+        received += len(rows)
+        total = data.get("total", data.get("totalCount", data.get("totalRows")))
+        if total is not None:
+            if expected is not None and expected != int(total):
+                raise _ScheduleBlocked("读取期间定时任务数量变化")
+            expected = int(total)
+        pages = data.get("pages", data.get("totalPages", data.get("totalPage")))
+        more = data.get("hasNext", data.get("hasNextPage"))
+        if pages is not None:
+            if more is not None and more != (page < int(pages)):
+                raise _ScheduleBlocked("定时任务页数不一致")
+            more = page < int(pages)
+        if expected is not None:
+            if received > expected or (more is not None and more != (received < expected)):
+                raise _ScheduleBlocked("定时任务分页计数不一致")
+            more = received < expected
+        if more is None:
+            more = len(rows) >= int(data.get("pageSize", size))
+        if more and not rows:
+            raise _ScheduleBlocked("定时任务分页不完整")
+        yield from rows
+        if not more:
+            return
+    raise _ScheduleBlocked("定时任务分页未结束")
+
+
+def _task_id(value):
+    if not re.fullmatch(r"[1-9][0-9]*", str(value)):
+        raise _ScheduleBlocked("任务 ID 缺失或无效")
+    return int(value)
+
+
+def schedule_snapshot(ctx: RunnerContext) -> dict[int, dict[str, Any]]:
+    """只读全量任务，拒绝重复页、缺少状态或 ID 无效的快照。"""
+    result = {}
+    for row in _schedule_pages(ctx, "scheduled", 50):
+        key = _task_id(row.get("taskId"))
+        if key in result or not isinstance(row.get("triggerStatus"), str) or not row["triggerStatus"].strip():
+            raise _ScheduleBlocked("定时任务 ID 重复或状态缺失")
+        result[key] = row
+    return result
+
+
+def schedule_executions(ctx: RunnerContext, task_id: int) -> Iterator[dict[str, Any]]:
+    """按分页接口顺序遍历目标任务的执行记录，允许取到所需终态后提前结束。"""
+    key = str(_task_id(task_id))
+    for record in _schedule_pages(ctx, "executions", 20):
+        if str(record.get("taskId")) == key:
+            yield record
+
+
+def _task_ids(text: str) -> set[int]:
+    # 仅接受有标签的完整正整数。避开 userId、runId 和小数前缀。
+    pattern = r"""(?:任务\s*ID|task_?id|任务编号|(?<!\w)ID)\s*["']?\s*[:：=]\s*["']?([0-9]+)\b(?![.-]\d)"""
+    return {_task_id(value) for value in re.findall(pattern, text, re.I)}
+
+
+def _tool_result(tool):
+    out = tool.get("output")
+    text = str(out or "").strip()
+    if not text:
+        raise _ScheduleBlocked("定时任务工具未返回可核验结果")
+    if (str(tool.get("level")).upper() in {"ERROR", "WARNING"}
+            or re.search(r"❌|失败|未成功|错误|异常|拒绝|无法|未创建|未能创建|已存在|error|fail(?:ed|ure)?\b", text, re.I)
+            or (isinstance(out, dict) and (out.get("success", True) is not True
+                or out.get("ok", True) is not True or out.get("error") or out.get("code", 8) != 8))):
+        raise _ScheduleFailure("定时任务工具明确返回异常")
+    return text
+
+
+def created_schedule_id(tools: list[dict[str, Any]]) -> int:
+    """解析本轮唯一的成功创建回执。调用方仍须确认来源、基线及同 ID 回读。"""
+    creates = [t for t in tools if t.get("name") == "create_schedule"]
+    if len(creates) != 1:
+        raise _ScheduleBlocked("本轮未取得唯一的创建回执")
+    text = _tool_result(creates[0])
+    out = creates[0]["output"]
+    if isinstance(out, str) and out.lstrip().startswith("{"):
+        out = json.loads(out)
+        _tool_result({"output": out})
+    success = isinstance(out, dict) and (out.get("code") == 8 or out.get("success") is True)
+    ids = _task_ids(text)
+    task_label = re.search(r"任务\s*ID|任务编号|(?<![A-Za-z])task_?id", text, re.I)
+    if not task_label or len(ids) != 1 or not (success or re.search(r"创建成功|成功创建|已创建|✅[^\n]*创建", text)):
+        raise _ScheduleBlocked("创建回执缺少明确的成功标志或唯一任务 ID")
+    return ids.pop()
+
+
+def _check_schedule_tools(index, tools, task_id):
+    if [t.get("name") for t in tools] != _TURN_TOOLS[index - 1]:
+        raise _ScheduleFailure("定时任务工具调用顺序或次数不符")
+    for tool in tools:
+        name = tool["name"]
+        text = _tool_result(tool)
+        if name == "list_schedules":
+            if index == 2 and not any("已暂停" in line and _task_ids(line) == {task_id} for line in text.splitlines()):
+                raise _ScheduleBlocked("列表未确认暂停")
+            if index == 4 and task_id in _task_ids(text):
+                raise _ScheduleFailure("删除后工具列表仍有目标任务")
+        elif name != "create_schedule":
+            ids = _task_ids(str(tool.get("input") or "")) | _task_ids(text)
+            if ids and ids != {task_id}:
+                raise _ScheduleFailure("变更工具指向了其他任务")
+            if not ids or not re.search(r"✅|成功|已更新|已暂停|已恢复|已删除", text):
+                raise _ScheduleBlocked("变更工具缺少目标 ID 或成功回执")
+
+
 def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
     """根据 CASE-06 管理工具命中、XXL-JOB 触发及隔离信息判定状态。"""
-    t1 = raw.get("turn1") or {}
-    t2 = raw.get("turn2") or {}
-    t3 = raw.get("turn3") or {}
-    t4 = raw.get("turn4") or {}
+    t1, t2, t3, t4 = turns = [raw.get(f"turn{i}") or {} for i in range(1, 5)]
     s4 = raw.get("step4") or {}
     cleanup = raw.get("cleanup") or {}
+    owned = raw.get("ownershipVerified") is True and bool(raw.get("taskId"))
 
-    t1_tools = set(t1.get("tools") or [])
-    t2_tools = {t.get("name") for t in (t2.get("tools") or [])}
-    t3_tools = set(t3.get("tools") or [])
-    t4_tools = set(t4.get("tools") or [])
+    def verified(i):
+        turn = turns[i]
+        return turn.get("ok") is True and turn.get("verified") is True and turn.get("tools") == _TURN_TOOLS[i]
 
-    mgmt_ok = bool(
-        t1.get("ok")
-        and t2.get("ok")
-        and t3.get("ok")
-        and t4.get("ok")
-        and {"create_schedule", "list_schedules"} <= t1_tools
-        and {"update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"} <= t2_tools
-        and "update_schedule_frequency" in t3_tools
-        and {"delete_schedule", "list_schedules"} <= t4_tools
-        and not raw.get("error")
+    management = owned and all(verified(i) for i in range(3))
+    deletion = owned and verified(3) and not cleanup.get("fallbackAttempted")
+    cleanup_ok = (owned and cleanup.get("absentAfter") is True and cleanup.get("baselineIntact") is True
+                  and not cleanup.get("error"))
+    cron_triggered = s4.get("cronTriggered") is True
+    sched_ok = (
+        cron_triggered and s4.get("execStatus") == "success"
+        and str(s4.get("schedThreadId", "")).startswith("sched_")
+        and s4.get("answerMatched") is True
+        and s4.get("hasMemoryIndex") is False
+        and s4.get("mountedScheduleTools") == [] and s4.get("mountedMemoryTools") == []
     )
-
-    cron_triggered = bool(s4.get("cronTriggered"))
-    sched_ok = bool(
-        cron_triggered
-        and s4.get("execStatus") == "success"
-        and "KB-SUITE-SCHED-OK-8848" in str(s4.get("messagesText") or "")
-        and not s4.get("hasMemoryIndex")
-        and not s4.get("mountedScheduleTools")
-        and not s4.get("mountedMemoryTools")
-    )
-    cleanup_ok = bool(cleanup.get("absentAfter") and cleanup.get("baselineIntact"))
-
-    if not mgmt_ok:
+    step4_status = "passed" if sched_ok else ("failed" if cron_triggered and not raw.get("blockedReason") else "blocked")
+    if raw.get("blockedReason"):
+        status, summary = "blocked", raw["blockedReason"]
+    elif raw.get("error") or not (management and deletion and cleanup_ok):
         status = "failed"
-        summary = f"定时任务管理工具链路失败：{raw.get('error') or '部分管理操作或删除校验未命中'}"
-        step4_status = "failed" if cron_triggered else "blocked"
+        summary = raw.get("error") or "定时管理工具、对话删除或存量核验未通过。"
     elif not cron_triggered:
-        status = "blocked"
-        step4_status = "blocked"
-        summary = "7 项定时任务管理工具链路正常，但等待 XXL-JOB 到点触发超时，按规范记为阻塞。"
-    elif sched_ok and cleanup_ok:
-        status = "passed"
-        step4_status = "passed"
-        summary = "7 个定时管理工具全覆盖，XXL-JOB 准时触发并输出暗号 KB-SUITE-SCHED-OK-8848，定时会话完全隔离记忆索引与调度工具。"
+        status, summary = "blocked", "等待 XXL-JOB 到点触发超时。"
+    elif sched_ok:
+        status, summary = "passed", "定时管理工具、触发暗号、定时会话隔离及删除后存量核验通过。"
     else:
-        status = "failed"
-        step4_status = "failed" if not sched_ok else "passed"
-        summary = "定时任务已触发，但暗号输出、会话隔离或删除后存量核验未完全通过。"
+        status, summary = "failed", "触发状态、回复暗号或定时会话隔离未通过。"
 
+    if cleanup_ok:
+        note = f"taskId={raw['taskId']} 已清理，存量任务状态不变。"
+        if cleanup.get("fallbackAttempted"):
+            note = "使用接口兜底。" + note
+    elif not raw.get("creationAttempted") and not owned:
+        note = "创建前已停止。"
+    elif not owned:
+        note = "归属未确认，禁止后续变更及删除。请人工核查本次可能残留的周期任务。"
+    else:
+        note = f"taskId={raw['taskId']} 清理或存量状态未核实，请人工核查。"
     thread_ids = [x for x in (t1.get("threadId"), s4.get("schedThreadId")) if x]
     run_ids = [t["runId"] for t in (t1, t2, t3, t4) if t.get("runId")]
     evidence_paths = ["artifacts/case06/summary.json"]
-    if s4.get("schedThreadId"):
+    if "hasMemoryIndex" in s4:
         evidence_paths.append("artifacts/case06/sched_langfuse.json")
 
-    allow_manual = bool(ctx and ctx.allow_manual_schedule_trigger)
+    allow_manual = bool(getattr(ctx, "allow_manual_schedule_trigger", False))
     calibrations = (
         ["已开启人工触发兜底提示：若预生产/测试环境 XXL-JOB 执行器未常驻，可在后台手工触发后核对隔离会话。"]
-        if status == "blocked" and allow_manual
+        if status == "blocked" and allow_manual and not raw.get("blockedReason")
         else []
     )
 
@@ -101,16 +238,16 @@ def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
             "extra": f"taskId={raw.get('taskId')}",
         },
         "cleanup": {
-            "status": "passed" if cleanup_ok else "partial",
-            "note": f"taskId={raw.get('taskId')} 已清理（absent={cleanup.get('absentAfter')}, intact={cleanup.get('baselineIntact')}）",
+            "status": "passed" if cleanup_ok else ("partial" if owned or raw.get("creationAttempted") else "not_needed"),
+            "note": note,
         },
         "steps": [
             {
                 "name": "第 1–3 轮：创建/改写/暂停/查状态/恢复/改频",
-                "status": "passed" if mgmt_ok else "failed",
+                "status": "passed" if management else status,
                 "expected": "依次命中 6 个定时任务管理/查询工具并更新至近期分钟",
-                "actual": f"taskId={raw.get('taskId')}，tools={sorted(t1_tools | t2_tools | t3_tools)}",
-                "evidence": "artifacts/case06/turn-2/langfuse.json",
+                "actual": f"taskId={raw.get('taskId')}，归属确认={owned}，管理步骤已核实={management}",
+                "evidence": "artifacts/case06/summary.json",
             },
             {
                 "name": "Step 4：XXL-JOB 到点触发与定时会话隔离",
@@ -120,15 +257,15 @@ def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
                     f"触发状态={s4.get('execStatus')}，memIdx={s4.get('hasMemoryIndex')}，"
                     f"schedTools={s4.get('mountedScheduleTools')}，memTools={s4.get('mountedMemoryTools')}"
                     if cron_triggered
-                    else "等待到点触发超时（executions 未见 success/failed 记录）"
+                    else raw.get("blockedReason") or raw.get("error") or "等待到点触发超时（executions 未见 success/failed 记录）"
                 ),
-                "evidence": "artifacts/case06/sched_langfuse.json" if s4.get("schedThreadId") else "artifacts/case06/summary.json",
+                "evidence": "artifacts/case06/sched_langfuse.json" if "hasMemoryIndex" in s4 else "artifacts/case06/summary.json",
             },
             {
                 "name": "第 4 轮：对话删除与存量核验",
-                "status": "passed" if (mgmt_ok and cleanup_ok) else "failed",
+                "status": "passed" if deletion and cleanup_ok else status,
                 "expected": "delete_schedule 删除后列表无残留且原有任务无损",
-                "actual": f"absentAfter={cleanup.get('absentAfter')}，baselineIntact={cleanup.get('baselineIntact')}",
+                "actual": f"对话删除={deletion}，absentAfter={cleanup.get('absentAfter')}，baselineIntact={cleanup.get('baselineIntact')}",
                 "evidence": "artifacts/case06/summary.json",
             },
         ],
@@ -149,43 +286,59 @@ def run_case06(ctx: RunnerContext) -> dict[str, Any]:
     task_id: int | None = None
     total_points = 0.0
 
-    sched_before = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
-    baseline_ids = sorted(r.get("taskId") for r in extract_records(sched_before) if r.get("taskId") is not None)
-    raw["baselineTaskIds"] = baseline_ids
+    baseline: dict[int, str] = {}
+    tid = None
+    run_ids = set()
+
+    def ask(index, prompt):
+        nonlocal total_points
+        out = cdir / f"turn-{index}"
+        result = ctx.run_ask(prompt, out, session=tid) if tid else ctx.run_ask(prompt, out)
+        total_points += result.get("sseUsagePoints", 0.0)
+        run_id, thread = result.get("runId"), result.get("threadId")
+        turn = raw[f"turn{index}"] = {
+            "threadId": thread, "runId": run_id, "ok": result.get("ok"),
+            "points": result.get("sseUsagePoints", 0.0),
+        }
+        if result.get("ok") is not True or result.get("exitCode", 0) != 0:
+            raise _ScheduleBlocked(f"第 {index} 轮未成功，停止后续操作。")
+        if not thread or (tid and thread != tid) or not run_id or run_id in run_ids:
+            raise _ScheduleBlocked(f"第 {index} 轮会话或运行标识异常。")
+        run_ids.add(run_id)
+        trace = ctx.fetch_langfuse_run(run_id, out_file=out / "langfuse.json")
+        if trace.get("rootEnded") is not True:
+            raise _ScheduleBlocked(f"第 {index} 轮观测链路未收口。")
+        tools = trace.get("tools") or []
+        turn["tools"] = [t.get("name") for t in tools]
+        return tools
+
+    def check_running(item, name):
+        if not item or item.get("name") != name or item.get("triggerStatus") != "RUNNING":
+            raise _ScheduleBlocked("未能复核本轮定时任务名称及运行状态。")
 
     try:
+        baseline = {k: v["triggerStatus"] for k, v in schedule_snapshot(ctx).items()}
+        raw["baselineStatus"] = baseline
         p1 = (
             "请调用 create_schedule 创建一个每日定时任务：名称为「KB-SUITE-06-初版」，"
             "频率类型 DAILY，时间为每天 23:59，执行指令为“只回复初版文案，不要调用任何工具”。"
             "创建完成后立即调用 list_schedules 查询我的定时任务列表，并返回该任务的任务 ID 和当前状态。"
         )
-        r1 = ctx.run_ask(p1, cdir / "turn-1")
-        total_points += r1.get("sseUsagePoints", 0.0)
-        tid = r1.get("threadId")
-        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
-        for t in lf1.get("tools", []):
-            if t["name"] == "create_schedule":
-                m = re.search(r"任务ID[:：]\s*(\d+)", str(t["output"]))
-                if m:
-                    task_id = int(m.group(1))
-                    break
-        sched1 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
-        recs1 = extract_records(sched1)
-        if task_id is None:
-            matched = next((r for r in recs1 if r.get("name") == "KB-SUITE-06-初版"), None)
-            task_id = matched.get("taskId") if matched else None
-        item1 = next((r for r in recs1 if r.get("taskId") == task_id), None)
-        raw["taskId"] = task_id
-        raw["turn1"] = {
-            "ok": r1.get("ok"),
-            "threadId": tid,
-            "runId": r1.get("runId"),
-            "points": r1.get("sseUsagePoints", 0.0),
-            "tools": [t["name"] for t in lf1.get("tools", [])],
-            "triggerStatus": item1.get("triggerStatus") if item1 else None,
-        }
-        if not task_id or not tid:
-            raise RuntimeError("CASE-06 failed to obtain task_id or threadId")
+        raw["creationAttempted"] = True
+        tools = ask(1, p1)
+        tid = raw["turn1"]["threadId"]
+        created = raw["createdTaskId"] = created_schedule_id(tools)
+        if created in baseline:
+            raise _ScheduleBlocked("创建回执指向存量任务，已停止所有后续变更。")
+        item = schedule_snapshot(ctx).get(created)
+        if not item or item.get("name") != _INITIAL:
+            raise _ScheduleBlocked("创建回执未与新任务交叉确认，已停止所有后续变更。")
+        # 仅在确认归属后才向后续提示词和 finally 暴露 ID。
+        task_id = raw["taskId"] = created
+        raw["ownershipVerified"] = True
+        _check_schedule_tools(1, tools, task_id)
+        check_running(item, _INITIAL)
+        raw["turn1"]["verified"] = True
 
         p2 = (
             f"请对刚才创建的定时任务 ID {task_id} 依次执行以下 4 步并汇报每步结果："
@@ -194,15 +347,9 @@ def run_case06(ctx: RunnerContext) -> dict[str, Any]:
             "3）调用 list_schedules 确认其状态已变为已暂停；"
             "4）调用 resume_schedule 恢复该任务运行。"
         )
-        r2 = ctx.run_ask(p2, cdir / "turn-2", session=tid)
-        total_points += r2.get("sseUsagePoints", 0.0)
-        lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
-        raw["turn2"] = {
-            "ok": r2.get("ok"),
-            "runId": r2.get("runId"),
-            "points": r2.get("sseUsagePoints", 0.0),
-            "tools": [{"name": t["name"], "output": str(t["output"])[:300]} for t in lf2.get("tools", [])],
-        }
+        _check_schedule_tools(2, ask(2, p2), task_id)
+        check_running(schedule_snapshot(ctx).get(task_id), _RENAMED)
+        raw["turn2"]["verified"] = True
 
         now_cst = datetime.now(CST)
         delta_min = 2 if now_cst.second <= 38 else 3
@@ -211,82 +358,84 @@ def run_case06(ctx: RunnerContext) -> dict[str, Any]:
             f"请调用 update_schedule_frequency 将定时任务 ID {task_id} 的执行频率更新为 DAILY、"
             f"每天 {target_dt.hour} 点 {target_dt.minute} 分，并返回更新后的下次执行时间。"
         )
-        r3 = ctx.run_ask(p3, cdir / "turn-3", session=tid)
-        total_points += r3.get("sseUsagePoints", 0.0)
-        lf3 = ctx.fetch_langfuse_run(r3["runId"], out_file=cdir / "turn-3" / "langfuse.json") if r3.get("runId") else {}
-        raw["turn3"] = {
-            "ok": r3.get("ok"),
-            "runId": r3.get("runId"),
-            "targetCst": target_dt.isoformat(),
-            "points": r3.get("sseUsagePoints", 0.0),
-            "tools": [t["name"] for t in lf3.get("tools", [])],
-        }
+        _check_schedule_tools(3, ask(3, p3), task_id)
+        check_running(schedule_snapshot(ctx).get(task_id), _RENAMED)
+        raw["turn3"].update(verified=True, targetCst=target_dt.isoformat())
 
         deadline = target_dt + timedelta(seconds=75)
-        exec_item = None
-        cron_triggered = False
-        while datetime.now(CST) <= deadline:
-            ex = ctx.api_json("POST", "/web/agent/api/v1/schedule/executions", {"pageNum": 1, "pageSize": 20})
-            hits = [e for e in extract_records(ex) if e.get("taskId") == task_id]
-            if hits and hits[0].get("status") in ("success", "failed"):
-                exec_item = hits[0]
-                cron_triggered = True
+        step = raw["step4"] = {"cronTriggered": False}
+        while (observed := datetime.now(CST)) <= deadline:
+            hit = next((e for e in schedule_executions(ctx, task_id) if e.get("status") in ("success", "failed")), None)
+            if hit:
+                if observed < target_dt:
+                    raise _ScheduleBlocked("目标时间前已出现终态记录，无法确认本次按时触发。")
+                step.update(cronTriggered=True, execStatus=hit["status"], schedThreadId=hit.get("threadId"))
                 break
             time.sleep(8)
 
-        sched_thread_id = (exec_item or {}).get("threadId")
-        if sched_thread_id:
-            sched_msg = ctx.api_json("POST", "/web/agent/api/v1/messages/list", {"sessionId": sched_thread_id, "limit": 20})
-            sched_lf = ctx.fetch_langfuse_session(sched_thread_id, out_file=cdir / "sched_langfuse.json")
-            raw_in_str = ""
-            mounted_tools: list[str] = []
-            for o in sched_lf.get("raw", []):
-                if o.get("type") == "GENERATION":
-                    ri = o.get("input")
-                    raw_in_str = ri if isinstance(ri, str) else json.dumps(ri, ensure_ascii=False)
-                    if isinstance(ri, dict) and isinstance(ri.get("tools"), list):
-                        mounted_tools = [
-                            str(t.get("name") or (t.get("function") or {}).get("name") or "")
-                            for t in ri["tools"]
-                            if isinstance(t, dict)
-                        ]
-                    break
-            raw["step4"] = {
-                "cronTriggered": cron_triggered,
-                "execStatus": exec_item.get("status") if exec_item else None,
-                "schedThreadId": sched_thread_id,
-                "messagesText": json.dumps(sched_msg, ensure_ascii=False)[:1000],
-                "hasMemoryIndex": "## 长期记忆索引" in raw_in_str,
-                "mountedScheduleTools": [n for n in mounted_tools if "schedule" in n],
-                "mountedMemoryTools": [n for n in mounted_tools if "memory" in n],
-                "lfTools": [t["name"] for t in sched_lf.get("tools", [])],
-            }
-        else:
-            raw["step4"] = {"cronTriggered": cron_triggered, "execItem": exec_item}
+        sched_thread = step.get("schedThreadId")
+        if step.get("execStatus") == "success" and str(sched_thread).startswith("sched_"):
+            data = _schedule_data(ctx.api_json("POST", "/web/agent/api/v1/messages/list",
+                                              {"sessionId": sched_thread, "limit": 20}))
+            messages = data if isinstance(data, list) else (data or {}).get("messages", [])
+            step["answerMatched"] = any(
+                m.get("role") == "assistant" and _MARKER in str(m.get("content") or "") for m in messages
+            )
+            trace = ctx.fetch_langfuse_session(sched_thread, out_file=cdir / "sched_langfuse.json")
+            inputs = [o.get("input") for o in trace.get("raw", []) if o.get("type") == "GENERATION"]
+            if trace.get("rootEnded") is not True or not inputs:
+                raise _ScheduleBlocked("定时会话缺少完整观测证据。")
+            mounted = set()
+            for entry in inputs:
+                if not isinstance(entry, dict) or not isinstance(entry.get("tools"), list) or not (
+                    entry.get("sysPrompt") or any(m.get("role") == "system" and m.get("content")
+                                                  for m in entry.get("messages", []))
+                ):
+                    raise _ScheduleBlocked("缺少定时会话系统提示词或工具清单。")
+                for tool in entry["tools"]:
+                    name = tool.get("name") or (tool.get("function") or {}).get("name")
+                    if not name:
+                        raise _ScheduleBlocked("定时会话工具名缺失。")
+                    mounted.add(name)
+            step.update(
+                hasMemoryIndex="## 长期记忆索引" in str(inputs),
+                mountedScheduleTools=sorted(n for n in mounted if "schedule" in n),
+                mountedMemoryTools=sorted(n for n in mounted if n.startswith("memory_")),
+            )
 
+        check_running(schedule_snapshot(ctx).get(task_id), _RENAMED)
         p4 = f"请调用 delete_schedule 删除定时任务 ID {task_id}，再调用 list_schedules 确认该任务已从列表中移除。"
-        r4 = ctx.run_ask(p4, cdir / "turn-4", session=tid)
-        total_points += r4.get("sseUsagePoints", 0.0)
-        lf4 = ctx.fetch_langfuse_run(r4["runId"], out_file=cdir / "turn-4" / "langfuse.json") if r4.get("runId") else {}
-        raw["turn4"] = {
-            "ok": r4.get("ok"),
-            "runId": r4.get("runId"),
-            "points": r4.get("sseUsagePoints", 0.0),
-            "tools": [t["name"] for t in lf4.get("tools", [])],
-        }
+        _check_schedule_tools(4, ask(4, p4), task_id)
+        raw["turn4"]["verified"] = True
+    except _ScheduleFailure as exc:
+        raw["error"] = str(exc)
+    except _ScheduleBlocked as exc:
+        raw["blockedReason"] = str(exc)
     except Exception as exc:
-        raw["error"] = repr(exc)
+        raw["blockedReason"] = f"定时任务执行或取证中断（{type(exc).__name__}）。"
     finally:
         cleanup: dict[str, Any] = {"taskId": task_id}
-        if task_id is not None:
-            chk1 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
-            still = any(r.get("taskId") == task_id for r in extract_records(chk1))
-            if still:
-                cleanup["fallbackDelete"] = ctx.api_json("POST", f"/web/agent/api/v1/schedule/delete?taskId={task_id}", {})
-            chk2 = ctx.api_json("POST", "/web/agent/api/v1/schedule/scheduled", {"pageNum": 1, "pageSize": 50})
-            after_ids = sorted(r.get("taskId") for r in extract_records(chk2) if r.get("taskId") is not None)
-            cleanup["absentAfter"] = task_id not in after_ids
-            cleanup["baselineIntact"] = after_ids == baseline_ids
+        if raw.get("creationAttempted"):
+            try:
+                after = schedule_snapshot(ctx)
+                if task_id is not None and task_id in after:
+                    if task_id in baseline or after[task_id].get("name") not in (_INITIAL, _RENAMED):
+                        raise _ScheduleBlocked("归属发生变化")
+                    cleanup["fallbackAttempted"] = True
+                    try:
+                        response = ctx.api_json("POST", f"{_SCHEDULE_API}delete?taskId={task_id}", {})
+                        _schedule_data(response)
+                    except Exception as exc:
+                        cleanup["error"] = f"兜底删除未确认成功（{type(exc).__name__}）"
+                    # 失败或超时同样只读复查，避免盲目重复删除。
+                    after = schedule_snapshot(ctx)
+                cleanup["absentAfter"] = task_id is not None and task_id not in after
+                cleanup["baselineIntact"] = all(
+                    k in after and after[k]["triggerStatus"] == status for k, status in baseline.items()
+                )
+                cleanup["otherNewCount"] = len(set(after) - set(baseline) - {task_id})
+            except Exception as exc:
+                cleanup["error"] = f"未完成清理复核（{type(exc).__name__}）"
         raw["cleanup"] = cleanup
         raw["durationMs"] = int((time.time() - t0) * 1000)
         raw["totalPoints"] = round(total_points, 6)
@@ -482,21 +631,21 @@ def run_case08(ctx: RunnerContext) -> dict[str, Any]:
     t0 = time.time()
 
     thread_id = f"thread_case08_{secrets.token_hex(6)}"
-    acc0 = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
-    mnt0 = ctx.api_json("GET", "/service/agent/api/v1/agent/maintenance")
-    bal_before = _dec((acc0.get("data") or {}).get("balance"))
-    today_before = _dec((acc0.get("data") or {}).get("todayConsumed"))
-
-    if (mnt0.get("data") or {}).get("enabled") is True:
+    reason = maintenance_blocker(ctx)
+    if reason:
         raw = {
             "case": "CASE-08",
             "startedAt": started_at,
             "durationMs": int((time.time() - t0) * 1000),
             "threadId": thread_id,
-            "blockedReason": "系统当前处于运维升级维护窗口（maintenance.enabled == true），已安全阻塞 CASE-08。",
+            "blockedReason": reason,
         }
         (cdir / "summary.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
         return evaluate_case08(raw, ctx)
+
+    acc0 = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
+    bal_before = _dec((acc0.get("data") or {}).get("balance"))
+    today_before = _dec((acc0.get("data") or {}).get("todayConsumed"))
 
     if bal_before <= Decimal("10"):
         raw = {
@@ -663,7 +812,7 @@ def run_case08(ctx: RunnerContext) -> dict[str, Any]:
             "hasFollowup": any(e.get("type") == "CUSTOM" and e.get("name") == "follow_up_suggestions" for e in s3_events),
         }
     except Exception as exc:
-        raw["error"] = repr(exc)
+        raw["error"] = type(exc).__name__
     finally:
         raw["leakedCleanupTriggered"] = need_cleanup
         if need_cleanup:
@@ -992,7 +1141,7 @@ def run_case09(ctx: RunnerContext) -> dict[str, Any]:
         else:
             raw["step4"] = {"disableOk": False, "enableOk": False}
     except Exception as exc:
-        raw["error"] = repr(exc)
+        raw["error"] = type(exc).__name__
     finally:
         ul_cur = ctx.api_json("GET", "/web/agent/api/v1/skill/userList")
         target = next((s for s in (ul_cur.get("data") or []) if s.get("name") == skill_name), None)
@@ -1240,7 +1389,7 @@ def run_case10(ctx: RunnerContext) -> dict[str, Any]:
                 "deductCount": len(ded2),
             }
     except Exception as exc:
-        raw["error"] = repr(exc)
+        raw["error"] = type(exc).__name__
     finally:
         cleanup: dict[str, Any] = {"deleted": []}
         if thread_a:

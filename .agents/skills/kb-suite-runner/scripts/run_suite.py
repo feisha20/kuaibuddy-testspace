@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -33,8 +35,10 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import render_suite_report as render  # noqa: E402
+import suite_helper  # noqa: E402
+from runner.common import maintenance_blocker  # noqa: E402
 from runner import (  # noqa: E402
-    ALL_CASE_IDS,
     ENV_TO_LANGFUSE,
     RunnerContext,
     load_env_config_from_yaml_file,
@@ -52,14 +56,14 @@ from runner import (  # noqa: E402
 )
 
 SUITE_HELPER = SCRIPT_DIR / "suite_helper.py"
-CLEANUP_SEVERITY = {"failed": 4, "partial": 3, "unknown": 2, "passed": 1, "not_needed": 0}
+CLEANUP_SEVERITY = render.CLEANUP_SEVERITY
 
 PARALLEL_LANES: list[tuple[str, list[str]]] = [
     ("lane_core", ["CASE-01", "CASE-07"]),
     ("lane_compaction", ["CASE-02"]),
-    ("lane_async_media", ["CASE-04", "CASE-06", "CASE-10"]),
+    ("lane_async_media", ["CASE-04", "CASE-10"]),
 ]
-GLOBAL_STATE_SERIAL_CASES = ["CASE-03", "CASE-05", "CASE-09"]
+GLOBAL_STATE_SERIAL_CASES = ["CASE-03", "CASE-05", "CASE-06", "CASE-09"]
 EXCLUSIVE_SERIAL_CASES = ["CASE-08"]
 
 CASE_RUNNERS: dict[str, Callable[[RunnerContext], dict[str, Any]]] = {
@@ -86,18 +90,19 @@ def normalize_case_id(token: str) -> str:
     raw = token.strip().upper()
     m = re.fullmatch(r"CASE-(\d+)", raw)
     if not m:
-        raise ValueError(f"无效用例编号 {token!r}（仅允许 CASE-01 ~ CASE-10）")
+        raise ValueError(f"无效用例编号 {token!r}（应如 CASE-01）")
     num = int(m.group(1))
     cid = f"CASE-{num:02d}"
-    if cid not in CASE_RUNNERS:
-        raise ValueError(f"未知用例编号 {cid}（允许范围：CASE-01 ~ CASE-10）")
     return cid
 
 
-def resolve_case_list(cases_args: list[str] | None, select_all: bool) -> list[str]:
-    """解析并去重排序待执行用例列表。"""
+def resolve_case_list(
+    cases_args: list[str] | None, select_all: bool, catalog: dict | None = None,
+) -> list[str]:
+    """目录决定用例范围；实际可执行性单独由 CASE_RUNNERS 决定。"""
+    ids = [case["id"] for case in (catalog or render.parse_suite_catalog())["cases"]]
     if select_all:
-        return list(ALL_CASE_IDS)
+        return ids
     if not cases_args:
         raise ValueError("必须指定 --all 或 --cases CASE-xx")
     selected: list[str] = []
@@ -107,6 +112,8 @@ def resolve_case_list(cases_args: list[str] | None, select_all: bool) -> list[st
             if not part:
                 continue
             cid = normalize_case_id(part)
+            if cid not in ids:
+                raise ValueError(f"测试集目录中没有用例 {cid}")
             if cid not in seen:
                 seen.add(cid)
                 selected.append(cid)
@@ -137,13 +144,11 @@ def plan_execution_stages(selected_cases: list[str], parallel: bool) -> list[dic
             active_lanes.append({"name": lane_name, "cases": picked})
             assigned.update(picked)
 
-    # 防御性兜底：若未来新增未入泳道的非排他用例，放入独立并发泳道
+    # 新登记但未声明并发安全性的用例默认串行，避免改写全局状态。
     extra = sorted(
         selected_set - assigned - set(GLOBAL_STATE_SERIAL_CASES) - set(EXCLUSIVE_SERIAL_CASES),
         key=case_sort_key,
     )
-    if extra:
-        active_lanes.append({"name": "lane_extra", "cases": extra})
 
     if active_lanes:
         stages.append(
@@ -155,13 +160,13 @@ def plan_execution_stages(selected_cases: list[str], parallel: bool) -> list[dic
             }
         )
 
-    state_mutating = [cid for cid in GLOBAL_STATE_SERIAL_CASES if cid in selected_set]
+    state_mutating = [cid for cid in GLOBAL_STATE_SERIAL_CASES if cid in selected_set] + extra
     if state_mutating:
         stages.append(
             {
                 "stage": len(stages) + 1,
                 "mode": "serial_state_mutating",
-                "reason": "CASE-03/05/09 修改账号级长期记忆/个人MCP/个人Skill并改写 sysPrompt，严禁与 CASE-01/02/08 时间交叉，须逐一串行并自清理",
+                "reason": "CASE-03/05/06/09 修改账号级长期记忆/个人MCP/定时任务/个人Skill，严禁与 CASE-01/02/08 时间交叉，须逐一串行并自清理",
                 "lanes": [{"name": "state_mutating", "cases": state_mutating}],
             }
         )
@@ -185,14 +190,12 @@ def _worst_cleanup_status(cases: list[dict[str, Any]]) -> tuple[str, str]:
     notes: list[str] = []
     for c in cases:
         cl = c.get("cleanup") or {}
-        st = cl.get("status") or "not_needed"
-        if CLEANUP_SEVERITY.get(st, 2) > CLEANUP_SEVERITY.get(worst, 0):
-            worst = st
-        if st != "not_needed" and cl.get("note"):
-            notes.append(f"{c['id']}: {cl['note']}")
-    if not notes:
-        return worst, "本次所选用例均无持久化写副作用，无需清理"
-    return worst, "；".join(notes[:4])
+        st = cl.get("status") or "unknown"
+        if CLEANUP_SEVERITY.get(st, 2) > CLEANUP_SEVERITY[worst]:
+            worst = st if st in CLEANUP_SEVERITY else "unknown"
+        if st != "not_needed":
+            notes.append(f"{c['id']}: {cl.get('note') or st}")
+    return worst, "；".join(notes) or "本次无需清理"
 
 
 def build_report_payload(
@@ -203,27 +206,37 @@ def build_report_payload(
     model_summary: str,
     points_before: float | None,
     points_after: float | None,
+    catalog: dict | None = None,
 ) -> dict[str, Any]:
     """将各 Case 实测评估结果聚合为严格符合 kb-suite-001-report.v1 与门禁洁净度的 JSON。"""
+    catalog = catalog or render.parse_suite_catalog()
     ordered_cases = sorted(cases, key=lambda c: case_sort_key(c["id"]))
     passed = [c for c in ordered_cases if c.get("status") == "passed"]
     failed = [c for c in ordered_cases if c.get("status") == "failed"]
     blocked = [c for c in ordered_cases if c.get("status") == "blocked"]
 
-    total_exec = len(ordered_cases)
+    all_ids = {c["id"] for c in catalog["cases"]}
+    executed_ids = {c["id"] for c in ordered_cases if c.get("status") != "not_run"}
+    unexecuted = sorted(all_ids - executed_ids, key=case_sort_key)
+    total_exec = len(passed) + len(failed)
     total_duration = sum(int(c.get("durationMs") or 0) for c in ordered_cases)
     if points_before is not None and points_after is not None:
         points_consumed = round(points_before - points_after, 4)
+        points_label = "余额净变化"
     else:
-        points_consumed = round(sum(float((c.get("metrics") or {}).get("points") or 0.0) for c in ordered_cases), 4)
+        observed = [(c.get("metrics") or {}).get("points") for c in ordered_cases]
+        values = [float(x) for x in observed if x is not None]
+        points_consumed = round(sum(values), 4) if values else None
+        points_label = "已采集用例合计"
+    points_text = f"{points_label} {points_consumed} 积分" if points_consumed is not None else "积分未采集"
 
     cleanup_status, cleanup_note = _worst_cleanup_status(ordered_cases)
-    rate_pct = round(len(passed) / total_exec * 100, 1) if total_exec else 0.0
 
     env_label = meta_info.get("env", "preprod")
     headline = (
         f"{env_label} 环境执行 {total_exec} 项用例："
-        f"通过 {len(passed)}、失败 {len(failed)}、阻塞 {len(blocked)}，本次执行通过率 {rate_pct}%。"
+        f"通过 {len(passed)}、失败 {len(failed)}，另有阻塞 {len(blocked)}、未执行 {len(unexecuted)}。"
+        f"清理状态 {cleanup_status}。"
     )
 
     core_items: list[str] = []
@@ -244,27 +257,32 @@ def build_report_payload(
             f"已执行项未见失败，另有 {len(blocked)} 项处于阻塞状态（{', '.join(c['id'] for c in blocked)}），"
             "待条件具备后补测。"
         )
+    elif unexecuted:
+        recommendation = "仅覆盖部分用例，请补齐发版范围内未执行项。"
     else:
-        recommendation = "本次覆盖的核心能力用例全部达标通过且资源已清理，支持按目标环境规范推进下一环节。"
-
-    all_ids = set(ALL_CASE_IDS)
-    executed_ids = {c["id"] for c in ordered_cases}
-    unexecuted = sorted(all_ids - executed_ids, key=case_sort_key)
+        recommendation = "全部用例功能通过，请按正式验收依据复核发版条件。"
+    if cleanup_status not in {"passed", "not_needed"}:
+        recommendation = f"清理状态为 {cleanup_status}，须核对残留与存量数据，暂不放行。" + recommendation
 
     facts = [
-        f"本次在 {env_label} 环境自动化执行 {total_exec} 项用例（{', '.join(c['id'] for c in ordered_cases)}），"
+        f"本次在 {env_label} 环境选取 {len(ordered_cases)} 项用例（{', '.join(c['id'] for c in ordered_cases)}），"
         f"结果：通过 {len(passed)}、失败 {len(failed)}、阻塞 {len(blocked)}。",
-        f"积分消耗口径：{points_consumed} 积分（初始 {points_before if points_before is not None else '未采集'}，"
+        f"积分消耗口径：{points_text}（初始 {points_before if points_before is not None else '未采集'}，"
         f"结束 {points_after if points_after is not None else '未采集'}）；清理总态：{cleanup_status}。",
     ]
     gaps: list[str] = []
+    if cleanup_status not in {"passed", "not_needed"}:
+        gaps.append(f"清理未核实或存在残留：{cleanup_status}。")
+    if points_before is None or points_after is None:
+        gaps.append("缺少完整余额快照，积分仅为已采集用例数据的合计。")
     if unexecuted:
         gaps.append(f"本次未选择执行以下用例：{', '.join(unexecuted)}。")
     if blocked:
         gaps.append(f"阻塞未完整验证用例：{', '.join(c['id'] for c in blocked)}。")
 
     meta: dict[str, Any] = {
-        "suiteId": "KB-SUITE-001",
+        "suiteId": catalog["suiteId"],
+        "suiteVersion": catalog["suiteVersion"],
         "taskId": meta_info.get("taskId") or "无（单次请求）",
         "runId": meta_info["runId"],
         "env": env_label,
@@ -273,12 +291,13 @@ def build_report_payload(
         "finishedAt": meta_info.get("finishedAt") or now_local_str(),
         "durationMs": total_duration,
         "gitCommit": meta_info.get("gitCommit") or "",
-        "worktreeDirty": bool(meta_info.get("worktreeDirty", False)),
+        "worktreeDirty": meta_info.get("worktreeDirty"),
         "modelSummary": model_summary or f"{env_label} 环境默认模型",
-        "pointsConsumed": points_consumed,
         "cleanupStatus": cleanup_status,
         "cleanupNote": cleanup_note,
     }
+    if points_consumed is not None:
+        meta["pointsConsumed"] = points_consumed
     if points_before is not None:
         meta["pointsBefore"] = points_before
     if points_after is not None:
@@ -299,13 +318,13 @@ def build_report_payload(
                 {
                     "title": "效能与资源",
                     "items": [
-                        f"累计执行耗时 {round(total_duration / 1000, 1)}s，净消耗积分 {points_consumed}；清理结论：{cleanup_note}。"
+                        f"累计执行耗时 {round(total_duration / 1000, 1)}s，{points_text}。清理结论为 {cleanup_note}。"
                     ],
                 },
                 {
                     "title": "覆盖与待关注",
                     "items": [
-                        f"未包含用例：{', '.join(unexecuted)}。" if unexecuted else "已覆盖全部 10 项基准用例。",
+                        f"未包含用例：{', '.join(unexecuted)}。" if unexecuted else f"已选中全部 {len(all_ids)} 项基准用例。",
                     ],
                 },
             ],
@@ -338,16 +357,32 @@ def _init_run_via_helper(args: argparse.Namespace) -> dict[str, Any]:
         cmd.extend(["--run-summary", args.run_summary])
     proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
     if proc.returncode != 0:
-        raise RuntimeError(f"suite_helper init-run 失败（rc={proc.returncode}）：{proc.stderr or proc.stdout}")
+        raise RuntimeError(f"suite_helper init-run 失败（rc={proc.returncode}），请核对任务和概要")
     return json.loads(proc.stdout)
 
 
-def _git_meta() -> tuple[str, bool]:
-    commit_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(ROOT), capture_output=True, text=True, check=False)
-    dirty_proc = subprocess.run(["git", "status", "--porcelain"], cwd=str(ROOT), capture_output=True, text=True, check=False)
-    commit = commit_proc.stdout.strip() if commit_proc.returncode == 0 else ""
-    dirty = bool(dirty_proc.stdout.strip()) if dirty_proc.returncode == 0 else False
-    return commit, dirty
+def _preflight(ctx: RunnerContext) -> str | None:
+    """只在登录态有效且维护接口明确表示已关闭时放行。错误信息不含响应原文。"""
+    try:
+        if ctx.skip_login:
+            ctx.load_token()
+        else:
+            ctx.login_force()
+    except Exception as exc:
+        return f"目标环境登录或身份校验失败（{type(exc).__name__}）"
+    return maintenance_blocker(ctx)
+
+
+def _balance(ctx: RunnerContext) -> float | None:
+    """套件级快照缺失时记录缺口，不覆盖或丢失已执行的用例结果。"""
+    try:
+        response = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
+        if response.get("code") != 8:
+            return None
+        value = float(response["data"]["balance"])
+        return value if math.isfinite(value) else None
+    except Exception:
+        return None
 
 
 def _run_lane(lane_cases: list[str], ctx: RunnerContext) -> list[dict[str, Any]]:
@@ -361,7 +396,7 @@ def _run_lane(lane_cases: list[str], ctx: RunnerContext) -> list[dict[str, Any]]
                 {
                     "id": cid,
                     "status": "failed",
-                    "summary": f"用例执行器未捕获异常：{exc!r}",
+                    "summary": f"用例执行器异常（{type(exc).__name__}）",
                     "startedAt": now_local_str(),
                     "durationMs": 0,
                     "threadIds": [],
@@ -375,14 +410,55 @@ def _run_lane(lane_cases: list[str], ctx: RunnerContext) -> list[dict[str, Any]]
     return results
 
 
+def _record_outcome(run_dir: Path, report: dict, selected: list[str], gate_code: int) -> None:
+    """只更新本次初始化且未被人工编辑的模板。记录所选范围与文件门禁两种结论。"""
+    meta = report["meta"]
+    statuses = {case["id"]: case["status"] for case in report["cases"]}
+    counts = {st: sum(statuses.get(cid, "not_run") == st for cid in selected)
+              for st in ("passed", "failed", "blocked", "not_run")}
+    if gate_code:
+        conclusion = "报告门禁或渲染失败，以下仅为执行器原始记录，不作为验收结论"
+    elif counts["passed"] != len(selected):
+        conclusion = "报告校验通过，但所选用例未全部通过，请核对失败、阻塞或未执行项"
+    elif meta["cleanupStatus"] not in {"passed", "not_needed"}:
+        conclusion = "所选用例功能通过，清理待复核，暂不放行"
+    else:
+        conclusion = "所选用例功能和清理检查通过，发版仍需按正式依据评审"
+    with (run_dir / "execution.md").open("a", encoding="utf-8") as log:
+        log.write(f"- {now_local_str()} 报告校验退出码 {gate_code}，清理 {meta['cleanupStatus']}。\n")
+    result = run_dir / "result.md"
+    initial = json.loads((run_dir / ".run-init.json").read_text(encoding="utf-8"))
+    if (result.is_symlink() or result.stat().st_nlink != 1
+            or hashlib.sha256(result.read_bytes()).hexdigest() != initial["initialFiles"]["result.md"]):
+        print("[run_suite] result.md 已变化，保留人工内容，请核对报告。", file=sys.stderr)
+        return
+    text = result.read_text(encoding="utf-8")
+    replacements = {
+        "计划项总数：待统计": f"计划项总数：{len(selected)}（本次选择范围）",
+        "总体结论：尚未执行，不构成通过结论": "总体结论：" + conclusion,
+        "数据清理实际情况：待填写": "数据清理实际情况：" + meta["cleanupStatus"],
+        "测试环境与角色：待填写": f"测试环境与角色：{meta['env']}，角色待核实",
+        "关联用例及版本：待填写": f"关联用例及版本：{', '.join(selected)}，测试集 SHA-256 {meta['suiteVersion']}",
+        "## 逐项结果与证据": "## 逐项结果与证据\n\n详见 [本次报告数据](artifacts/report-data.json)。\n",
+    }
+    for key, label in (("passed", "通过"), ("failed", "失败"), ("blocked", "阻塞"), ("not_run", "未执行")):
+        replacements[f"{label}：待统计"] = f"{label}：{counts[key]}"
+    for before, after in replacements.items():
+        text = text.replace(before, after, 1)
+    text = re.sub(r"(?m)^- 开始／结束时间与时区：.*$",
+                  f"- 开始／结束时间与时区：{meta['startedAt']} ／ {meta['finishedAt']}", text)
+    result.write_text(text, encoding="utf-8")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="KB-SUITE-001 多环境参数化自动化执行器")
     parser.add_argument("--env", required=True, choices=("test", "preprod", "prod"), help="目标执行环境")
     scope_group = parser.add_mutually_exclusive_group(required=True)
-    scope_group.add_argument("--all", action="store_true", help="执行全部 10 项核心用例（CASE-01 ~ CASE-10）")
+    scope_group.add_argument("--all", action="store_true", help="执行目录全部用例，存在未登记项时先中止")
     scope_group.add_argument("--cases", action="append", help="指定待执行用例（支持逗号分隔或重复传入，如 CASE-01,CASE-03）")
 
-    parser.add_argument("--run-dir", help="复用已初始化的 Run 目录；省略时自动调用 suite_helper.py init-run")
+    parser.add_argument("--suite", type=Path, help="离线预览其他版本目录，仅限 --dry-run")
+    parser.add_argument("--run-dir", help="使用一次尚未启动的 init-run 目录；省略时自动创建独立 Run")
     parser.add_argument("--task-id", help="关联长期任务编号（如 TASK-005）；缺省时按单次请求建 Run")
     parser.add_argument("--summary", help="任务/请求目录中文概要（如 核心能力跨环境回归）")
     parser.add_argument("--run-summary", help="本次执行 Run 中文概要")
@@ -409,9 +485,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    if args.suite and not args.dry_run:
+        print("[run_suite] --suite 仅用于预览目录差异", file=sys.stderr)
+        return 2
     try:
-        selected_cases = resolve_case_list(args.cases, args.all)
-    except ValueError as exc:
+        catalog = render.parse_suite_catalog(args.suite or render.DEFAULT_SUITE)
+        selected_cases = resolve_case_list(args.cases, args.all, catalog)
+    except (ValueError, OSError, render.ValidationError) as exc:
         print(f"[run_suite] 参数错误：{exc}", file=sys.stderr)
         return 2
 
@@ -436,7 +516,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         env_config, runtime_meta = load_env_config_from_yaml_file(ypath, env_name=args.env)
 
-    stages = plan_execution_stages(selected_cases, parallel=args.parallel)
+    catalog_ids = [c["id"] for c in catalog["cases"]]
+    runnable = [cid for cid in selected_cases if cid in CASE_RUNNERS]
+    unavailable = [cid for cid in selected_cases if cid not in CASE_RUNNERS]
+    stages = plan_execution_stages(runnable, parallel=args.parallel)
 
     if args.dry_run:
         preview = {
@@ -444,11 +527,17 @@ def main(argv: list[str] | None = None) -> int:
             "env": args.env,
             "envFile": f".env.{args.env}",
             "langfuseEnv": ENV_TO_LANGFUSE[args.env],
+            "suiteVersion": catalog["suiteVersion"],
+            "catalogCases": catalog_ids,
             "selectedCases": selected_cases,
+            "runnableCases": runnable,
+            "unimplementedCases": [cid for cid in catalog_ids if cid not in CASE_RUNNERS],
+            "unlistedRunners": sorted(set(CASE_RUNNERS) - set(catalog_ids)),
+            "blockedSelection": unavailable,
             "parallel": bool(args.parallel),
             "stages": stages,
             "skipLogin": bool(args.skip_login),
-            "mcpUrl": args.mcp_url,
+            "mcpUrlConfigured": bool(args.mcp_url),
             "case01Skill": args.case01_skill,
             "compactionTriggerTokens": runtime_meta["compactionTriggerTokens"],
             "envConfig": env_config,
@@ -456,33 +545,26 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(preview, ensure_ascii=False, indent=2))
         return 0
 
-    # 初始化或复用 Run 目录
-    started_at = now_local_str()
-    if args.run_dir:
-        run_dir = Path(args.run_dir).resolve()
-        run_dir.mkdir(parents=True, exist_ok=True)
-        git_commit, dirty = _git_meta()
-        meta_info = {
-            "taskId": args.task_id or "无（单次请求）",
-            "runId": run_dir.name,
-            "env": args.env,
-            "langfuseEnv": ENV_TO_LANGFUSE[args.env],
-            "startedAt": started_at,
-            "gitCommit": git_commit,
-            "worktreeDirty": dirty,
-        }
-    else:
-        init_res = _init_run_via_helper(args)
-        run_dir = Path(init_res["runDir"]).resolve()
-        meta_info = {
-            "taskId": init_res["taskId"],
-            "runId": init_res["runId"],
-            "env": args.env,
-            "langfuseEnv": init_res["langfuseEnv"],
-            "startedAt": init_res["startedAt"],
-            "gitCommit": init_res["gitCommit"],
-            "worktreeDirty": init_res["worktreeDirty"],
-        }
+    if unavailable:
+        print(f"[run_suite] 所选用例尚无自动执行器：{', '.join(unavailable)}。请明确选择可执行子集。", file=sys.stderr)
+        return 2
+
+    # 两种入口执行相同的目录核验。已启动的目录（含预检阻塞）不可用于重试。
+    try:
+        run_dir = Path(args.run_dir or _init_run_via_helper(args)["runDir"]).absolute()
+        suite_helper.claim_run(ROOT, run_dir, args.env, args.task_id, catalog["suiteVersion"])
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[run_suite] 无法启用 Run：{exc}", file=sys.stderr)
+        return 2
+    git_commit, dirty = suite_helper.collect_git_info(ROOT)
+    meta_info = {
+        "taskId": args.task_id or "无（单次请求）",
+        "runId": run_dir.name,
+        "env": args.env,
+        "startedAt": now_local_str(),
+        "gitCommit": git_commit,
+        "worktreeDirty": dirty,
+    }
 
     ctx = RunnerContext(
         env=args.env,
@@ -496,23 +578,29 @@ def main(argv: list[str] | None = None) -> int:
         compaction_trigger_messages=runtime_meta["compactionTriggerMessages"],
     )
 
-    # 预检与初始登录（必须在 CASE-08 前统一完成，不在 CASE-08 内部重复刷新令牌）
-    if not args.skip_login:
-        ctx.login_force()
-    else:
-        ctx.load_token()
-
-    mnt = ctx.api_json("GET", "/service/agent/api/v1/agent/maintenance")
-    if (mnt.get("data") or {}).get("enabled") is True:
-        print(f"[run_suite] 环境 {args.env} 当前处于运维维护窗口，安全中止执行。", file=sys.stderr)
-        return 2
-
-    acc_before = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
-    points_before_raw = (acc_before.get("data") or {}).get("balance")
-    points_before = float(points_before_raw) if points_before_raw is not None else None
-
     case_results: list[dict[str, Any]] = []
-    for stage in stages:
+    points_before = points_after = None
+    reason = _preflight(ctx)
+    execution = run_dir / "execution.md"
+    command = f"run_suite.py --env {args.env} --cases {','.join(selected_cases)}"
+    command += " --parallel" if args.parallel else ""
+    command += " --skip-login" if args.skip_login else ""
+    command += " --no-render" if args.no_render else ""
+    command += f" --task-id {args.task_id}" if args.task_id else ""
+    entry = f"- {now_local_str()} {command} 预检{'阻塞，' + reason if reason else '通过'}。"
+    content = execution.read_text(encoding="utf-8")
+    execution.write_text(content.replace("尚未记录实际执行动作，不得将计划预填为已执行。", entry), encoding="utf-8")
+    if reason:
+        print(f"[run_suite] 预检阻塞：{reason}。未调度业务用例。", file=sys.stderr)
+        case_results = [
+            {"id": cid, "status": "blocked", "summary": reason, "steps": [],
+             "cleanup": {"status": "not_needed", "note": "预检未通过，未执行业务用例"}}
+            for cid in selected_cases
+        ]
+    else:
+        points_before = _balance(ctx)
+
+    for stage in ([] if reason else stages):
         lanes = stage["lanes"]
         if stage["mode"] == "parallel_lanes" and len(lanes) > 1:
             with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
@@ -523,10 +611,9 @@ def main(argv: list[str] | None = None) -> int:
             for lane in lanes:
                 case_results.extend(_run_lane(lane["cases"], ctx))
 
-    time.sleep(1.5)
-    acc_after = ctx.api_json("POST", "/web/agent/api/v1/points/account", {})
-    points_after_raw = (acc_after.get("data") or {}).get("balance")
-    points_after = float(points_after_raw) if points_after_raw is not None else None
+    if not reason:
+        time.sleep(1.5)
+        points_after = _balance(ctx)
 
     meta_info["finishedAt"] = now_local_str()
     report_payload = build_report_payload(
@@ -536,11 +623,16 @@ def main(argv: list[str] | None = None) -> int:
         model_summary=runtime_meta["modelSummary"],
         points_before=points_before,
         points_after=points_after,
+        catalog=catalog,
     )
 
     report_json_path = run_dir / "artifacts" / "report-data.json"
-    report_json_path.parent.mkdir(parents=True, exist_ok=True)
-    report_json_path.write_text(json.dumps(report_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 敏感内容不能先写入报告再由外发门禁拒绝。
+    serialized = json.dumps(report_payload, ensure_ascii=False, indent=2) + "\n"
+    if any(pattern.search(serialized) for _, pattern in suite_helper.SECRET_PATTERNS):
+        print("[run_suite] 报告含疑似凭据，已阻止写入和渲染", file=sys.stderr)
+        return 1
+    report_json_path.write_text(serialized, encoding="utf-8")
 
     # 通过三道质量门禁校验并按需渲染 HTML
     gate_cmd = [sys.executable, str(SUITE_HELPER), "check-and-render", "--data", str(report_json_path)]
@@ -554,7 +646,16 @@ def main(argv: list[str] | None = None) -> int:
         print(gate_proc.stdout.strip())
     if gate_proc.stderr:
         print(gate_proc.stderr.strip(), file=sys.stderr)
-    return gate_proc.returncode
+    _record_outcome(run_dir, report_payload, selected_cases, gate_proc.returncode)
+    if gate_proc.returncode:
+        return gate_proc.returncode
+    if reason:
+        return 2
+    # 文件能通过门禁并不表示该批用例成功，部分覆盖也不能自动视为发版通过。
+    if ({c["id"] for c in case_results if c["status"] == "passed"} != set(selected_cases)
+            or report_payload["meta"]["cleanupStatus"] not in {"passed", "not_needed"}):
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@
  * 通用参数：
  *   --url <地址>              仅在进程变量模式下覆盖环境地址
  *   --token-file <路径>       显式指定令牌缓存路径（覆盖默认隔离路径）
- *   --timeout <秒>            单轮对话超时，默认 300
+ *   --cache-only              只用已核验的默认隔离缓存，禁止重登、旧缓存和显式路径覆盖
+ *   --timeout <秒>            对话或 API 超时，默认分别为 300、30
  *   --verbose                 打印 SSE 事件明细
  *   --json                    以 JSON 输出
  */
@@ -42,7 +43,7 @@ const WORKSPACE_ROOT = path.resolve(__dirname, '../../../..');
 // 按环境与身份隔离保存令牌，避免多环境/多账号并发互相覆盖；保留旧路径只读兼容迁移。
 const DEFAULT_TOKEN_DIR = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy');
 const LEGACY_CACHE_FILE = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy-preprod', 'token.json');
-const BOOLEAN_FLAGS = new Set(['verbose', 'json', 'help', 'force']);
+const BOOLEAN_FLAGS = new Set(['verbose', 'json', 'help', 'force', 'cache-only']);
 const ALLOWED_API_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 /* ------------------------------------------------------------------ 工具函数 */
@@ -77,7 +78,10 @@ function parseArgs(argv) {
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith('--')) flags[key] = true;
-        else { flags[key] = next; i++; }
+        else {
+          flags[key] = ['expect', 'not-expect'].includes(key) ? [].concat(flags[key] || [], next) : next;
+          i++;
+        }
       }
     } else {
       positional.push(a);
@@ -144,6 +148,10 @@ function parseEnvFile(file) {
 }
 
 function resolveConfig(flags = {}, env = process.env) {
+  const cacheOnly = !!flags['cache-only'];
+  if (cacheOnly && (flags.force || flags['token-file'] || env.KB_TOKEN_FILE || env.KB_TOKEN_DIR)) {
+    throw new Error('--cache-only 模式禁止强制登录和覆盖缓存路径');
+  }
   const envFile = env.KB_ENV_FILE;
   let rawUrl = flags.url || env.KB_URL;
   let companyId = env.KB_COMPANY_ID;
@@ -204,6 +212,7 @@ function resolveConfig(flags = {}, env = process.env) {
     envLabel,
     tokenFile,
     tokenFileExplicit,
+    cacheOnly,
   };
 }
 
@@ -240,6 +249,7 @@ function encryptPassword({ password, companyId, username, ua, lt, timestamp }) {
 async function apiPostForm(baseUrl, urlPath, fields, ua) {
   const res = await fetch(`${baseUrl}${urlPath}`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       'User-Agent': ua,
@@ -254,6 +264,7 @@ async function apiPostForm(baseUrl, urlPath, fields, ua) {
 }
 
 async function login(cfg, { force = false } = {}) {
+  if (cfg.cacheOnly) return requireCurrentCache(cfg).token;
   if (!force) {
     const cached = readTokenCache(cfg);
     if (cached) return cached;
@@ -266,8 +277,8 @@ async function login(cfg, { force = false } = {}) {
     isIOS: '1',
     isWebCs: 'true',
   }, cfg.ua);
-  if (ltRes.json.code !== 8 || !ltRes.json.data || !ltRes.json.data.lt) {
-    die(`获取登录票据失败：${JSON.stringify(ltRes.json)}`);
+  if (ltRes.status !== 200 || ltRes.json.code !== 8 || !ltRes.json.data || !ltRes.json.data.lt) {
+    die(`获取登录票据失败（HTTP ${ltRes.status}）`);
   }
   const lt = ltRes.json.data.lt;
   const timestamp = ltRes.json.data.timestamp;
@@ -297,10 +308,9 @@ async function login(cfg, { force = false } = {}) {
     isWebCs: 'true',
   }, cfg.ua);
 
-  if (loginRes.json.code !== 8 || !loginRes.json.data || !loginRes.json.data.accessToken) {
-    const msg = loginRes.json.msg || '';
+  if (loginRes.status !== 200 || loginRes.json.code !== 8 || !loginRes.json.data || !loginRes.json.data.accessToken) {
     const hint = loginRes.json.code === 1200 ? '（用户名或密码错误，或密码加密与前端不一致）' : '';
-    die(`登录失败 code=${loginRes.json.code} msg=${msg}${hint}`);
+    die(`登录失败（HTTP ${loginRes.status}）${hint}`);
   }
   const data = loginRes.json.data;
   const token = {
@@ -321,8 +331,20 @@ function isValidCachedToken(cached, cfg) {
   if (cached.baseUrl !== cfg.baseUrl || cached.companyId !== cfg.companyId || cached.username !== cfg.username) {
     return false;
   }
-  if (!cached.accessToken || !(Number(cached.expiresAt) >= Date.now() + 60_000)) return false;
-  return true;
+  return typeof cached.accessToken === 'string' && /^\S+$/.test(cached.accessToken) &&
+    Number.isSafeInteger(cached.expiresAt) && cached.expiresAt >= Date.now() + 60_000;
+}
+
+// 回归期间不自动登录或迁移历史缓存。供 SSE 和文件上传核对的是已验证的同一份文件快照。
+function requireCurrentCache(cfg) {
+  try {
+    const bytes = fs.readFileSync(cfg.tokenFile);
+    const token = JSON.parse(bytes.toString('utf8'));
+    if (isValidCachedToken(token, cfg)) return { token, bytes };
+  } catch {
+    // 缺失或损坏均阻塞，不回显文件内容。
+  }
+  throw new Error('隔离缓存缺失、身份不匹配或即将过期，请重新核实环境并登录');
 }
 
 function readTokenCache(cfg, { legacyFallback = true, legacyFile = LEGACY_CACHE_FILE } = {}) {
@@ -362,20 +384,25 @@ function writeTokenCache(cfg, token) {
   }
 }
 
-async function apiRequest(cfg, token, { method, apiPath, body } = {}) {
+function requireLocalPath(apiPath) {
+  if (typeof apiPath !== 'string' || !apiPath.startsWith('/') || apiPath.startsWith('//') ||
+      /[\\\x00-\x1f]/.test(apiPath)) {
+    throw new Error('接口路径必须是以单斜杠 / 开头的站内相对路径，禁止向外部 URL 发送令牌');
+  }
+}
+
+async function apiRequest(cfg, token, { method, apiPath, body, timeoutSec = 30 } = {}) {
   const upper = String(method || '').toUpperCase();
   if (!ALLOWED_API_METHODS.has(upper)) {
     throw new Error(`不支持的 HTTP 方法：${method}（仅支持 GET/POST/PUT/PATCH/DELETE）`);
   }
-  if (typeof apiPath !== 'string' || !apiPath.startsWith('/') || apiPath.startsWith('//')) {
-    throw new Error('接口路径必须是以单斜杠 / 开头的站内相对路径，禁止向外部 URL 发送令牌');
-  }
+  requireLocalPath(apiPath);
   const headers = {
     Accept: 'application/json, text/plain, */*',
     Authorization: `Bearer ${token.accessToken}`,
     'User-Agent': cfg.ua,
   };
-  const init = { method: upper, headers };
+  const init = { method: upper, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutSec * 1000) };
   if (body !== undefined && upper !== 'GET') {
     headers['Content-Type'] = 'application/json';
     init.body = typeof body === 'string' ? body : JSON.stringify(body);
@@ -394,6 +421,7 @@ async function apiRequest(cfg, token, { method, apiPath, body } = {}) {
 async function apiPostJson(cfg, token, urlPath, payload) {
   const res = await fetch(`${cfg.baseUrl}${urlPath}`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/plain, */*',
@@ -440,6 +468,7 @@ async function chat(cfg, token, { prompt, threadId, runId, skill, agentId, title
   try {
     const res = await fetch(`${cfg.baseUrl}/service/agent/api/v1/agent/run`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
@@ -450,8 +479,7 @@ async function chat(cfg, token, { prompt, threadId, runId, skill, agentId, title
       signal: controller.signal,
     });
     if (!res.ok || !res.body) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`对话接口返回 HTTP ${res.status}：${body.slice(0, 300)}`);
+      throw new Error(`对话接口返回 HTTP ${res.status}`);
     }
 
     const reader = res.body.getReader();
@@ -562,12 +590,18 @@ function formatLogin(o) {
 }
 
 async function cmdTokenPath(cfg, flags) {
+  let snapshot = {};
+  if (cfg.cacheOnly) {
+    const { bytes } = requireCurrentCache(cfg);
+    snapshot = { cacheSha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+  }
   const out = {
     ok: true,
     baseUrl: cfg.baseUrl,
     companyId: cfg.companyId,
     username: cfg.username,
     envLabel: cfg.envLabel,
+    ...snapshot,
     tokenPath: cfg.tokenFile,
   };
   console.log(flags.json ? JSON.stringify(out, null, 2) : cfg.tokenFile);
@@ -584,19 +618,17 @@ async function cmdApi(cfg, flags, positional) {
   if (!ALLOWED_API_METHODS.has(upper)) {
     die(`不支持的 HTTP 方法：${method}（仅支持 GET/POST/PUT/PATCH/DELETE）`);
   }
-  if (!apiPath.startsWith('/') || apiPath.startsWith('//')) {
-    die('接口路径必须是以单斜杠 / 开头的站内相对路径，禁止向外部 URL 发送令牌');
-  }
+  requireLocalPath(apiPath);
   let body;
   if (flags['data-file']) {
-    const raw = fs.readFileSync(flags['data-file'], 'utf8');
-    try { body = JSON.parse(raw); } catch (e) { die(`--data-file 不是合法 JSON：${e.message}`); }
+    const raw = fs.readFileSync(flags['data-file'] === '-' ? 0 : flags['data-file'], 'utf8');
+    try { body = JSON.parse(raw); } catch { die('--data-file 不是合法 JSON'); }
   } else if (flags.data !== undefined && flags.data !== true) {
-    try { body = JSON.parse(flags.data); } catch (e) { die(`--data 不是合法 JSON：${e.message}`); }
+    try { body = JSON.parse(flags.data); } catch { die('--data 不是合法 JSON'); }
   }
 
   const token = await login(cfg);
-  const result = await apiRequest(cfg, token, { method: upper, apiPath, body });
+  const result = await apiRequest(cfg, token, { method: upper, apiPath, body, timeoutSec: Number(flags.timeout || 30) });
   if (flags.json) {
     console.log(JSON.stringify({
       ok: result.ok,
@@ -674,13 +706,14 @@ async function cmdBatch(cfg, flags, positional) {
       const c = JSON.parse(l);
       c.name = c.name || `case-${idx + 1}`;
       return c;
-    } catch (e) {
-      die(`第 ${idx + 1} 行不是合法 JSON：${e.message}`);
+    } catch {
+      die(`第 ${idx + 1} 行不是合法 JSON`);
     }
   });
 
-  const outDir = flags.out || path.join(process.cwd(), 'kb-batch-' + Date.now());
-  fs.mkdirSync(outDir, { recursive: true });
+  const parent = flags.out || path.join(WORKSPACE_ROOT, '.runtime', 'scratch');
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const outDir = flags.out || fs.mkdtempSync(path.join(parent, 'kb-batch-'));
   const token = await login(cfg);
   const results = [];
 
@@ -715,6 +748,7 @@ async function cmdBatch(cfg, flags, positional) {
   }
 
   const summary = {
+    artifacts: outDir,
     total: results.length,
     passed: results.filter((r) => r.ok).length,
     failed: results.filter((r) => !r.ok).length,
@@ -837,6 +871,7 @@ const USAGE = `用法：kb_e2e.js <子命令> [参数]
 配置：KB_ENV_FILE 选择 .env.test、.env.preprod 或 .env.prod
 也可完整提供 KB_URL、KB_COMPANY_ID、KB_USERNAME、KB_PASSWORD，进程变量模式支持 --url <地址>
 通用：--token-file <路径> --timeout <秒> --verbose --json
+回归：--cache-only 只用有效的默认隔离缓存，不重登、不迁移、不允许路径覆盖；--data-file - 从标准输入读取
 `;
 
 async function main() {
