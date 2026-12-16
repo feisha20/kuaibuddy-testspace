@@ -230,6 +230,21 @@
 - 最近核对日期：2026-12-14
 - 失效条件或复核提示：后续若彻底删除 `analyze_image` 工具、变更图片出站折叠/编码策略，或 Langfuse/AgentScope 支持直接上报序列化 `ImageBlock` 时复核
 
+## K-017：`#93803` 增量快照缓存机制收益边界及 `harness:session-state` / 个人 MCP 抖动瓶颈
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋预生产实测）
+- 适用模块与版本：`service-agent`（`origin/dev1.15` 提交 `b5a0a8ea` `#93803` 及之后版本，含 `AccountContextSnapshotMiddleware.java`）
+- 适用条件：分析或测试 `#93803` 之后的多轮、跨会话、记忆变更或个人 MCP 账号 Prompt Cache 命中率时
+- 结论或建议：
+  1. **同会话记忆写入保前缀已生效**：`#93803` 将 `## 长期记忆索引` 与 `个人连接器使用状态` 移入合成用户消息 `<account_context_snapshot>` 后，当 `tools` 列表稳定时，无论同轮调 `memory_save`（Step 2 `99.36%`）还是跨轮增量追加新记忆快照（Turn 2 `98.98%`），均能完整保住前置 KV Cache。统计注入快照数时须排除 `role=system`（规则文案自身提及该标签名）。
+  2. **跨会话冷启动命中率上限受 `harness:session-state` 制约（~`9%–11%`）**：`messages[0]`（`role=system`，11,606 字符）末尾（第 `11,468` 字符）仍包含 `<context_item kind="session_state" source="harness:session-state">\nAgentStateStore session id: thread_<uuid>\nToday's date: ...`。由于模型前缀中 `tools` schema（约 `40,000` tokens）紧随 `system` 之后，每个新会话都会在 `thread_<uuid>` 处断掉前缀，导致新会话首步仅复用前 `4,096–4,992` tokens（实测 `11.09%`），无法跨会话复用 `tools`。
+  3. **个人 MCP 瞬态掉工具直接击穿 `tools` 缓存**：个人 MCP 工具（`personal_mcp_*`）注册在 `tools` 列表中部（实测第 `36~38/91` 位）。若外部个人 MCP 在某轮初始化/拉取工具瞬态失败导致 `tools` 增删（如 `91 → 89 → 88`），其后全部 `tools` 与对话前缀均失效，命中率会从 `~98%` 骤降至 `26.5%–27.0%`。排查缓存突然暴跌时，除检查 `<account_context_snapshot>` 外，还须同步核对相邻轮次的 `tools` 数量与个人 MCP 可用性。
+- 依据：`service-agent` 提交 `b5a0a8ea`（`AccountContextSnapshotMiddleware.java`）；`2026-12-15` 预生产 `deepseek-v4-1-flash` 五组专项实测（`CACHE-NEW-01` R2 `97.53%`/R3 `98.57%`、`CACHE-NEW-04` Step3 `99.55%`、`CACHE-NEW-05` Turn2 `98.98%`、`CACHE-NEW-03` 跨会话 `11.09%`、`CACHE-NEW-02` MCP 掉工具 `26.98%`）
+- 关联任务／用例：[KB-CACHE-001](../tests/cases/KB-CACHE-001.md)、[K-014](#k-014生产千锤-agentagentid247缓存命中率与工具返回体量对话轮次实证规律)
+- 确认人：用户确认沉淀（2026-12-15）
+- 最近核对日期：2026-12-15
+- 失效条件或复核提示：若后续将 `harness:session-state` 的 `threadId` 移出 `role=system`、变更 `tools` 与 `system` 序列化顺序，或个人 MCP 改为固定占位工具定义时复核
+
 ## 知识条目模板（不是已确认知识）
 
 ```markdown
