@@ -1,6 +1,6 @@
 ---
 name: kb-bug-analyse
-description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，以 DBX、Langfuse、ELK 和代码证据极速定位工具调用及运行异常。
+description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，以 DBX、Langfuse、ELK 与 pwtest MCP 源码证据极速定位工具调用及运行异常。
 ---
 
 # KuaiBuddy 运行与问题极速分析
@@ -15,10 +15,11 @@ description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，�
 - 产物输出到当前 Run 的 `artifacts/` 或 `logs/`，探索草稿放 `.runtime/scratch/`；日志、会话、提示词可能含敏感数据，访问和归档遵循工作区规则。不要输出到 Downloads 或提交 Git。
 - **时间统一用北京时间（强制）**：DBX `buddy_agent` 为 `+08:00`，而 Langfuse（`startTime` / `endTime`）与 ELK（`@timestamp`）原始输出为 UTC（`Z`）。调用脚本传 `--time-from` / `--time-to` 前须注意将北京时间减 8 小时转为 `Z`（或按接口要求传 `+08:00`）；**整理结论及向用户回复排查日志、报错时间点与时间线时，必须统一换算为北京时间（`+08:00`）展示**，禁止只直接给出未换算的 UTC 时间。
 - 禅道 Bug 通过项目内 `zentao-qa` 技能只读查询。禅道评论不属于此副本的能力；发送消息或回填须有明确授权和受支持的工具，不得自行调用个人技能的评论脚本。
+- 源码只读查询统一通过 `pwtest` MCP 完成，不依赖本机 clone 代码仓，也不在仓库记录个人本地路径或凭据；其中 `sync_project_code_repo` 仅触发服务端只读 `git fetch`（内置 60 秒冷却防抖，不修改远端代码）。
 
 ## 四步极速排障漏斗（先窄后宽，先轻后重）
 
-排查优先级：**DBX 1 秒定界 → Langfuse 先 `summary` 后按需 `io` → ELK 两步精准定位 → 跨分支代码与 Nacos 核查**。
+排查优先级：**DBX 1 秒定界 → Langfuse 先 `summary` 后按需 `io` → ELK 两步精准定位 → `pwtest` MCP 跨分支源码与 Nacos 核查**。
 
 ### Step 1：DBX 1 秒定界与分流（可用 `dbx` MCP 时优先首跳）
 
@@ -55,13 +56,19 @@ description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，�
 > - **`safeStack` 脱敏特性**：`RunDiagnostics.safeStack` 会剥离异常原始 message，仅保留 `异常类名 + [bizCode/httpStatus/sandboxCode] + 堆栈行号`；看到此类堆栈直接拿**类名 + 行号**查源码，不要在 ELK 盲搜错误文案。原始异常文案看 `[RunLifecycle] run 失败`（`ERROR`）或中间件日志。
 > - **跨服务 `--index` 映射**：默认查 `service-agent`（如 `kst-logs-kuaibuddy_service_agent-*` / `tkuaibuddy_service_agent-*`）；网关鉴权查 `web-agent`/`gateway`、文件库/Skill 导入/积分接口查 `web-agent`、空闲沙箱回收/定时任务调度查 `service-job`。注意预生产日志采集边界见 [K-010](../../../docs/knowledge.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)。
 
-### Step 4：三维代码与配置核查（跨分支源码 + Nacos + Skill 脚本库）
+### Step 4：三维代码与配置核查（`pwtest` MCP 跨分支源码 + Nacos + Skill 脚本库）
 
-1. **Java / 前端源码核查（`/Users/linjt/Documents/kst-projects/kuaibuddy-projects/`）**：
-   - 包含 7 个子仓：`base`、`gateway`、`service-agent`、`web-agent`、`service-job`、`ui-kuai-buddy`、`ui-admin`。
-   - **防本地检出分支滞后**：本地工作树检出分支可能落后于测试/预生产/生产实际部署；先按 ELK 启动包路径（如 `v1_YYYYMMDDHHMM`）或堆栈行号核对版本，优先用跨远端分支只读检索（不切分支、不改工作树）：
-     `git -C /Users/linjt/Documents/kst-projects/kuaibuddy-projects/<仓名> grep -n "<关键字>" origin/master origin/beta origin/test`
-     `git -C /Users/linjt/Documents/kst-projects/kuaibuddy-projects/<仓名> show <分支>:<文件路径>`
+1. **Java / 前端源码核查（统一调用 `pwtest` MCP）**：
+   - **项目与仓库标识**：KuaiBuddy 项目 `project_id` 为 `proj_1785327098642_6cd2ij`（不确定或权限变更时先调 `list_code_projects` / `list_project_code_repos` 核实）。已绑定 8 个子仓（`repo` 传仓库 `code`）：`base`、`gateway`、`service-agent`、`web-agent`、`service-job`、`service-video`、`ui-kuai-buddy`、`ui-admin`（默认分支均为 `master`）。
+   - **防分支/同步滞后（先定版本再查码）**：
+     - 先按 ELK 启动包路径（如 `v1_YYYYMMDDHHMM`）、发版记录或堆栈行号核对实际运行版本，并用 `list_project_code_repos` / `list_code_refs`（`ref_type: "branches"` 或 `"tags"`）确认目标分支/Tag 名称与 `lastSyncedAt`。
+     - **`ref` 传裸引用名**（如 `master`、`beta`、`dev1.16`、Tag 名或 Commit SHA），**不要**加 `origin/` 前缀。
+     - 若目标仓库 `lastSyncedAt` 早于近期发版或故障时间，先调用 `sync_project_code_repo(project_id, repo)` 触发服务端只读 `git fetch`（内置 60 秒防抖冷却），再检索代码。
+   - **常用只读排查工具链**：
+     - **关键字 / 正则定位**：`search_code`（支持 `ref`、`file_glob`、`path_prefix`、`is_regex`、`context_lines` 0~5、`limit` 1~100）；找文件路径用 `list_code_tree`（`recursive: true` + `glob` 如 `*Service*`）。
+     - **按堆栈行号精读**：`read_code_file`（传 `ref`、`file_path`、`start_line`/`end_line`，单次最多 500 行 / 48 KB）。
+     - **查近期变更与跨环境差异**：`list_code_commits`（查分支或指定 `file_path` 提交历史）、`compare_code_refs`（比对 `base_ref` 与 `head_ref`，如 `master` vs `beta`/迭代分支，建议先 `include_patch: false` 看文件列表再按 `file_path` 拉 Patch）、`read_code_commit`（看单次提交 Diff）、`blame_code_file`（追查报错行引入提交，单次最多 150 行）。
+   - **边界与降级**：若 `pwtest` MCP 未连接、缺少「项目源码」权限或目标分支未同步，明确记入证据缺口，不猜测源码实现；仅在用户明确提供本地源码路径时才回退本地只读排查。
 2. **高频故障 → 核心源码直达表**：
    - 错误码 / 静默工具 / 事件枚举 → 先看 [业务错误码全量映射](../../../docs/biz-codes.md) 与 [系统架构说明](../../../docs/architecture.md)，源码 `base` `BizCode.java`、`ToolName.java`、`AguiCustomEvent.java`
    - Run 生命周期 / 取消 / 超时 / `safeStack` → `service-agent` `RunLifecycle.java`、`RunDiagnostics.java`、`InterruptMiddleware.java`
@@ -69,10 +76,11 @@ description: 在 KuaiBuddy 测试工作区根据 runId、会话或禅道 Bug，�
    - Prompt 组装 / 缓存失效 / 上下文裁剪 → `AgentFactory.java`、`SkillRepository.java`
    - 沙箱 `4052`/`4053` 超时熔断 → `ToolkitFactory.java`、`EnvInjectingK8sSandbox.java`、`SandboxKeeper.java`（定位步骤见 [K-011](../../../docs/knowledge.md#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法)）
    - 积分结算与冻结快照 → `PointsSettlementServiceImpl.java`
+   - 视频生成 / 处理（`VIDEO_*` 阶段）→ 检索 `service-video` 仓（先用 `list_code_tree` 或 `search_code` 定位入口类）
 3. **非 Git 代码源**：
    - **运行期配置与开关**：用 `dbx_nacos_get_config` 读取对应环境 Nacos（`common.yaml` / `service-agent.yaml`），不以源码默认值替代线上配置。
    - **Skill 沙箱脚本源码（`.mjs` / `.py`）**：存在 MySQL `agent_skills` + `agent_skill_resources`，用 SQL 速查表第 7 节直接读出线上版本。
-   - **AgentScope 框架层（`io.agentscope.*`）**：对照 `service-agent/pom.xml` 的 `agentscope.version`；若本机无对应框架源码，在证据缺口中明确标出边界，不猜测内部实现。
+   - **AgentScope 框架层（`io.agentscope.*`）**：用 `pwtest` MCP `read_code_file` 查看 `service-agent` 仓 `pom.xml` 的 `agentscope.version`；若源码仓与本机均无对应框架源码，在证据缺口中明确标出边界，不猜测内部实现。
 
 ### Step 5：结论分级与知识沉淀
 
