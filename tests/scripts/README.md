@@ -1,10 +1,10 @@
 # 可复用测试脚本
 
-当前没有已验证的业务自动化脚本，不预置模拟成功的测试。
+核心回归由项目内技能提供执行器和报告工具。下列命令从仓库根目录执行。
 
 新增脚本时说明对应任务、用例、运行命令、依赖、环境参数、断言依据、退出码和数据清理方式。使用 `python3` 运行 Python 脚本；沿用后续确认的项目框架，不预先引入依赖。
 
-脚本输出定向至 `.runtime/tasks/<TASK_ID>/<RUN_ID>/`，凭据通过受控的本地配置或环境变量提供，不写入源码、参数示例或日志。一次性探索脚本先留在 `.runtime/`，验证并经确认后再沉淀。
+脚本输出定向至[当前 Run](../../AGENTS.md#任务与执行)，凭据通过受控的本地配置或环境变量提供，不写入源码、参数示例或日志。一次性探索脚本先留在 `.runtime/`，验证并经确认后再沉淀。
 
 ## 已登记脚本
 
@@ -56,3 +56,49 @@
 - **断言与校验依据**：校验 Markdown 测试集 3.1/3.2/第 4 节标签与用例交叉一致性；校验 `schemaVersion == "kb-suite-001-report.v1"`、`meta` 必填字段（`suiteId`/`runId`/`env`）、`cases[*].id` 动态属于当前测试集目录且无重复、`status` 属于 `passed`/`failed`/`blocked`/`not_run`；转义 `</` 防 `<script>` 提前闭合。
 - **退出码**：`0` 校验/渲染成功；`1` JSON 或 Schema 校验失败；`2` 参数缺失或模板/文件 I/O 错误。
 - **数据清理**：脚本仅读取非敏感结构化数据并写出至指定 `--out`（建议位于 `.runtime/`），不写入任何外部系统或业务数据库。
+
+## 手工创建普通 Run
+
+优先用 [init-run](../../README.md#创建运行目录)。以下 Python 3 标准库示例仅供手工记录普通测试，默认不分配任务编号。复用长期任务时改成已有编号并填写对应概要。创建后补录北京时间、环境、完整 Git 提交号和工作树状态。
+
+核心回归执行器会校验初始化清单。运行 `run_suite.py` 时使用执行器自动建目录或传入由 `init-run` 新建且尚未启动的目录，手工创建的目录不能用于启动回归。
+
+```bash
+python3 - <<'PY'
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+import secrets
+
+task_id = None  # 单次请求不分配编号；复用长期任务时填写如 "TASK-005"
+task_summary = "测试环境附件回读验证"
+run_summary = "图片附件回读"
+for summary in (task_summary, run_summary):
+    assert re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9-]{1,40}", summary), "概要应为中文短语，可含字母、数字和连字符，最多 40 字符"
+    assert re.search(r"[\u4e00-\u9fff]", summary), "概要须包含中文"
+if task_id is None:
+    task_dir = Path(".runtime/requests") / task_summary
+else:
+    assert re.fullmatch(r"TASK-[0-9]{3,}", task_id), "任务编号格式错误"
+    definitions = [path for path in Path("tasks").glob(f"{task_id}-*.md") if path.is_file()]
+    assert len(definitions) == 1, "任务定义不存在或同一编号对应多个文件，请先核对"
+    task_root = Path(".runtime/tasks")
+    existing = sorted(
+        path for path in task_root.glob(f"{task_id}*")
+        if path.is_dir() and (path.name == task_id or path.name.startswith(task_id + "-"))
+    )
+    assert len(existing) <= 1, "同一任务编号存在多个目录，请先核对，避免拆分历史记录"
+    task_dir = existing[0] if existing else task_root / f"{task_id}-{task_summary}"
+run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + run_summary + "-" + secrets.token_hex(3)
+run = task_dir / run_id
+run.mkdir(parents=True, exist_ok=False)
+templates = Path(".agents/skills/kb-test-execution/assets")
+for name in ("plan.md", "execution.md", "result.md"):
+    content = (templates / name).read_text(encoding="utf-8")
+    content = content.replace("{{TASK_ID}}", task_id or "无（单次请求）").replace("{{RUN_ID}}", run_id)
+    (run / name).write_text(content, encoding="utf-8")
+for name in ("logs", "screenshots", "artifacts"):
+    (run / name).mkdir()
+print(run)
+PY
+```

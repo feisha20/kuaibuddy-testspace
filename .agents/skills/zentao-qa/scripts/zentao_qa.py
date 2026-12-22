@@ -34,7 +34,7 @@ TASK_FIELDS = {'name', 'executionID', 'type', 'assignedTo', 'estStarted', 'deadl
                'pri', 'estimate', 'module', 'story', 'desc', 'parent'}
 TESTTASK_FIELDS = {'productID', 'name', 'build', 'execution', 'type', 'owner',
                    'status', 'begin', 'end', 'desc'}
-ACTIONS = {'case.create', 'case.review', 'bug.create', 'bug.update', 'bug.close', 'bug.attach', 'task.create', 'task.start',
+ACTIONS = {'case.create', 'case.review', 'bug.create', 'bug.update', 'bug.close', 'bug.attach', 'task.create', 'task.start', 'task.delete',
            'testtask.create', 'testtask.linkcase', 'testtask.unlinkcase', 'result.submit', 'result.report', 'task.update', 'case.update', 'task.finish', 'task.activate'}
 RESULTS = {'pass', 'fail', 'blocked'}
 
@@ -349,8 +349,9 @@ def validate_operation(op):
     if 'autoReview' in op:
         require(action == 'case.create' and type(op['autoReview']) is bool, 'autoReview仅适用于case.create，且必须为布尔值。')
     expected = op.get('expected', {})
-    require(isinstance(expected, dict) and set(expected) <= {'storyVersion', 'lastEditedDate', 'caseVersion', 'storyId', 'status'}, 'expected 仅支持 storyVersion、lastEditedDate、caseVersion、storyId、status（仅bug.close）。')
-    require('status' not in expected or action == 'bug.close', 'expected.status仅适用于bug.close。')
+    require(isinstance(expected, dict) and set(expected) <= {'storyVersion', 'lastEditedDate', 'caseVersion', 'storyId', 'status', 'executionId'}, 'expected 仅支持 storyVersion、lastEditedDate、caseVersion、storyId、status（bug.close/task.delete）、executionId（仅task.delete）。')
+    require('status' not in expected or action in {'bug.close', 'task.delete'}, 'expected.status仅适用于bug.close和task.delete。')
+    require('executionId' not in expected or action == 'task.delete', 'expected.executionId仅适用于task.delete。')
     if 'storyVersion' in expected:
         require(positive(expected['storyVersion']), 'storyVersion 必须为正整数。')
     if action in {'testtask.linkcase', 'result.report'}:
@@ -372,6 +373,12 @@ def validate_operation(op):
                 type(expected.get('storyId')) is int and expected['storyId'] >= 0 and
                 isinstance(expected.get('lastEditedDate'), str),
                 '用例评审需要targetId及expected.caseVersion/storyId/lastEditedDate，未修改用例的lastEditedDate可为空字符串。')
+    elif action == 'task.delete':
+        require(positive(op.get('targetId')) and positive(expected.get('executionId')) and
+                type(expected.get('storyId')) is int and expected['storyId'] >= 0 and
+                expected.get('status') in {'wait', 'doing', 'done', 'pause', 'cancel', 'closed'} and
+                isinstance(expected.get('lastEditedDate'), str),
+                '删除任务需要targetId及expected.executionId/storyId/status/lastEditedDate，未修改时lastEditedDate用空字符串。')
     elif action in {'task.start', 'task.update', 'task.finish', 'task.activate'}:
         require(positive(op.get('targetId')) and type(expected.get('storyId')) is int and
                 expected['storyId'] >= 0 and isinstance(expected.get('lastEditedDate'), str),
@@ -391,6 +398,7 @@ def validate_operation(op):
         'task.start': ({'left', 'consumed', 'assignedTo', 'realStarted', 'comment'}, {'left', 'consumed', 'assignedTo'}),
         'task.finish': ({'currentConsumed', 'consumed', 'assignedTo', 'realStarted', 'comment'}, {'currentConsumed', 'consumed', 'assignedTo', 'realStarted'}),
         'task.activate': ({'left', 'assignedTo', 'consumed', 'comment'}, {'left', 'assignedTo', 'consumed'}),
+        'task.delete': ({'reason'}, {'reason'}),
         'testtask.create': (TESTTASK_FIELDS, {'productID', 'name', 'build', 'begin', 'end'}),
         'testtask.linkcase': ({'caseId', 'caseVersion', 'testtaskId'}, {'caseId', 'caseVersion', 'testtaskId'}),
         'testtask.unlinkcase': ({'caseId', 'testtaskId', 'runId', 'replacementCaseId'}, {'caseId', 'testtaskId', 'runId', 'replacementCaseId'}),
@@ -400,6 +408,8 @@ def validate_operation(op):
     require(set(data) <= fields and required <= set(data), 'data 存在未知字段或缺少必填字段，请查 references/commands.md。')
     if action == 'bug.close':
         require(isinstance(data['comment'], str) and data['comment'].strip(), '关闭Bug需提供非空comment，说明实际关闭依据。')
+    if action == 'task.delete':
+        require(isinstance(data['reason'], str) and data['reason'].strip(), '删除任务需提供非空reason，说明删除依据。')
     if action == 'bug.attach':
         require(isinstance(data['path'], str) and isinstance(data['filename'], str) and
                 re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}', data['filename']) and
@@ -549,6 +559,32 @@ def load_plan(path):
 
 def preflight(client, op):
     data, action = op['data'], op['action']
+    if action == 'task.delete':
+        task = client.detail('task', op['targetId'])
+        expected = op['expected']
+        require(str(task.get('id')) == str(op['targetId']) and
+                str(task.get('deleted', 0)) in {'0', '', 'False', 'false'},
+                '目标任务不存在、编号不匹配或已删除。', 'CONFLICT')
+        require(str(task.get('execution') or 0) == str(expected['executionId']),
+                '目标任务所属冲刺与计划不一致，停止删除。', 'SCOPE_MISMATCH')
+        require(task.get('status') == expected['status'] and
+                str(task.get('story') or 0) == str(expected['storyId']) and
+                (task.get('lastEditedDate') or '') == expected['lastEditedDate'],
+                '任务状态、关联需求或修改时间已变化，停止删除。', 'CONFLICT')
+        raw_children = task.get('children')
+        if isinstance(raw_children, dict):
+            children = list(raw_children.values())
+        elif isinstance(raw_children, list):
+            children = raw_children
+        else:
+            children = []
+        active_children = [c for c in children if isinstance(c, dict) and
+                           str(c.get('deleted', 0)) in {'0', '', 'False', 'false'}]
+        require(str(task.get('isParent', 0)) in {'0', '', 'False', 'false'} and not active_children,
+                '目标任务仍为父任务或存在未删除子任务；请先逐条删除子任务并重新读取后再删除父任务。', 'CONFLICT')
+        return {'before': {'id': number_id(task['id']), 'execution': number_id(task['execution']),
+                           'parent': int(task.get('parent') or 0), 'status': task.get('status'),
+                           'type': task.get('type')}}
     if action == 'bug.close':
         bug = client.detail('bug', op['targetId'])
         expected = op['expected']
@@ -717,6 +753,13 @@ def submit(client, op):
         require(isinstance(response, dict) and response.get('status') == 'success',
                 '编辑响应未明确成功，需核查远端。', 'INVALID_RESPONSE')
         return {'id': op['targetId'], 'before': current, 'sent': payload}
+    if action == 'task.delete':
+        context = preflight(client, op)
+        response = client.request('DELETE', f"/tasks/{op['targetId']}", {})
+        require(isinstance(response, dict) and response.get('status') == 'success',
+                '删除任务响应未明确成功，需要核查远端。', 'INVALID_RESPONSE')
+        return {'id': op['targetId'], 'execution': context['before']['execution'],
+                'parent': context['before']['parent']}
     if action == 'bug.close':
         context = preflight(client, op)
         response = client.request('PUT', f"/bugs/{op['targetId']}/close", data)
@@ -836,6 +879,32 @@ def normalized_bug_steps(value):
 
 def verify(client, op, remote):
     action, data = op['action'], op['data']
+    if action == 'task.delete':
+        not_found = False
+        try:
+            task = client.detail('task', remote['id'])
+        except QAError as e:
+            msg = ((getattr(client, 'last_failure', None) or {}).get('message') or '').lower()
+            if e.code == 'NOT_FOUND' or (
+                e.code == 'BUSINESS_ERROR' and
+                any(token in msg for token in ('not exist', 'not found', '不存在'))
+            ):
+                not_found = True
+            else:
+                raise
+        if not not_found:
+            require(str(task.get('id')) == str(remote['id']) and
+                    str(task.get('deleted', 0)) in {'1', 'True', 'true'},
+                    '任务删除状态回读不一致，请人工核查远端。', 'VERIFY_FAILED')
+            return {'id': number_id(task['id']), 'execution': remote['execution'],
+                    'parent': remote['parent'], 'deleted': True, 'verifyMode': 'detail_deleted_flag'}
+        listing = client.listing(f"/executions/{remote['execution']}/tasks", 'tasks', True)
+        require(listing.get('complete') is True and
+                not any(str(t.get('id')) == str(remote['id']) for t in listing['items']),
+                '任务详情不可见，但仍出现在冲刺任务列表中，回读核验失败。', 'VERIFY_FAILED')
+        return {'id': number_id(remote['id']), 'execution': remote['execution'],
+                'parent': remote['parent'], 'deleted': True,
+                'verifyMode': 'not_found_and_absent_from_execution'}
     if action == 'bug.close':
         bug = client.detail('bug', op['targetId'])
         require(str(bug.get('id')) == str(op['targetId']) and bug.get('status') == 'closed' and

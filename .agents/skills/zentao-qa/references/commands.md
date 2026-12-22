@@ -139,6 +139,7 @@ python3 scripts/zentao_qa.py apply --file private/plan.json --commit
 | `task.start` | left、consumed、assignedTo | realStarted、comment |
 | `task.finish` | targetId、expected.storyId/lastEditedDate；data.currentConsumed、consumed、assignedTo、realStarted | comment |
 | `task.activate` | targetId、expected.storyId/lastEditedDate；data.left、assignedTo、consumed | comment |
+| `task.delete` | targetId、expected.executionId/storyId/status/lastEditedDate；data.reason（非空删除依据） | 无 |
 | `testtask.create` | productID、name、build、begin、end | execution、type、owner、status、desc |
 | `testtask.linkcase` | caseId、caseVersion、testtaskId | 无 |
 | `result.report` | caseId、caseVersion、testtaskId、result（fail/blocked）、report | 无 |
@@ -366,3 +367,13 @@ Bug重现步骤回读允许编辑器移除相邻块元素间的格式换行；�
 ### 激活已完成的测试任务
 
 `task.activate` 仅支持已完成的测试任务。先读取当前任务并核实负责人、已消耗工时、需求和修改时间；`left` 为用户确认的正数剩余工时，`consumed` 用于预检与回读，不发送到激活接口。激活后回读状态、负责人和已有工时；未明确成功或回读失败遵循防重账本，不重复发送。
+
+### 删除任务
+
+仅在用户明确确认清单并授权后使用。删除走 22.2 API v2 `DELETE /tasks/{id}`（请求体 `{}`），不支持级联删除父任务：预检拒绝 `isParent=1` 或存在未删子任务的任务，需按「先子后父」分批删除；删完子任务后必须重新读取父任务以获取最新的 `lastEditedDate` 与 `isParent=0`（多子任务父节点会因删除子任务联动更新修改时间）。回读兼容两种服务端口径：详情返回 `deleted=1`（`detail_deleted_flag`），或详情报任务不存在且所属冲刺全量列表（`complete=true`）已无该 ID（`not_found_and_absent_from_execution`）。
+
+```json
+{"schemaVersion":1,"operations":[{"key":"exec-884-delete-task-36090","action":"task.delete","targetId":36090,"expected":{"executionId":884,"storyId":0,"status":"closed","lastEditedDate":"2026-12-18 15:31:12"},"data":{"reason":"按用户确认删除指定已关闭任务"}}]}
+```
+
+遵守防重账本；遇 `BUSINESS_ERROR`/`VERIFY_FAILED`/`UNCERTAIN_WRITE` 时停止并先只读核查远端，禁止换 key 或删除账本重发。

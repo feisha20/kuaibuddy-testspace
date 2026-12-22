@@ -41,6 +41,15 @@
 | 新增逐步执行结果 | POST v1/testcases/{id}/results | 已回读四步模拟结果及实际情况，非 JSON 响应经只读核实恢复账本，未重发 |
 | 测试单追加关联用例 | PUT v2/testtasks/{id}/linkCase | 已回读新增执行条目，原条目和历史结果保留 |
 | 用户整体结果报告 | PUT v2/testtasks/batchRun | 实机保存模拟整例失败，步骤结果留空 |
+| 删除任务 | DELETE v2/tasks/{id} | 实机按「先子后父」删除冲刺 884 的 42 条已关闭任务（39 devel / 2 misc / 1 test，13 父 + 29 子），全部 verified 并全量核对剩余集合一致 |
+
+## 任务删除（`task.delete`）实机与源码核实（2026-12-21）
+
+- **为何禁用 API v1**：`zentaopms_22.2_20260527` 的 `api/v1/entries/task.php::delete($taskID)` 仍调用 `$control->delete(0, $taskID, 'true')`，与同版本 `module/task/control.php::delete(int $taskID, string $from = '')` 签名不匹配；v2 路由 `DELETE /api.php/v2/tasks/{id}`（请求体 `{}`）经 `checkPriv()` 与 `checkAccess()` 直接映射至 `task::delete`，并返回 `{"status":"success",...}`。
+- **防级联保护**：`task::delete` 在服务端若遇到 `isParent=1` 会静默级联删掉所有子任务，因此 `zentao_qa.py` 在 `preflight` 拒绝删除仍为父节点或含未删子任务的任务，强制先子后父显式删除。
+- **删后回读双口径**：实机确认公司实例在软删任务后调用 `GET /api.php/v2/tasks/{id}` 会返回 `BUSINESS_ERROR`（`Task does not exist.`），而非返回 `deleted="1"` 的详情对象。工具同时兼容 `deleted="1"`（`detail_deleted_flag`）和「详情报不存在且所属冲刺全量列表 `complete=true` 中已消失」（`not_found_and_absent_from_execution`）；遇到无关 `BUSINESS_ERROR` 或仍在列表中的情形均不放行。
+- **父任务联动实测**：删除仍有剩余子任务的子节点时，服务端会更新父任务 `lastEditedBy`/`lastEditedDate`；删除最后一个子节点后，13 个父任务 `isParent` 均自动清零为 `0`（仅 1 个子节点的 3 个父任务未触发 `computeWorkingHours`，保持原 `lastEditedDate`；多子节点的 10 个父任务均更新了 `lastEditedDate`）。因此删父任务前必须重新读取父任务。
+- **未验证边界**：未在含工时消耗（`consumed>0`）、关联需求（`story>0`）或进行中（`doing`）任务上实测删除；未验证后台回收站还原操作。
 
 ## 实例差异与复核要点
 

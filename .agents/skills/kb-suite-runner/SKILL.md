@@ -5,7 +5,19 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 
 # KuaiBuddy KB-SUITE-001 回归执行与报告生成
 
-本技能用于在受控授权前提下编排执行 KuaiBuddy 核心回归测试集 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md)，采集对话 SSE、接口、Nacos 配置及 Langfuse 观测证据，并严格通过门禁校验生成可离线分享的单文件交互式 HTML 回归报告。
+## 先区分预览、报告和实测
+
+- **仅预览**时，只看 [KB-SUITE-001](../../../tests/cases/KB-SUITE-001.md) 的指定用例和下方离线命令。跳过登录、配置采集和 Run 初始化。说明所选用例、阻塞项、执行顺序与潜在副作用，业务状态为未执行。
+- **仅校验或合并已有报告**时，直接看步骤 5 的校验命令和步骤 6 的交付要求，不重跑用例。
+- **执行回归**时，从步骤 1 核实环境、范围和授权，再按需查对应的执行和取证说明。
+
+```bash
+# 只预览预生产单例，多个编号用逗号分隔
+python3 -B .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --cases CASE-03 --dry-run
+
+# 仅当请求全量预览时使用
+python3 -B .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --all --parallel --dry-run
+```
 
 > **单真源约定**：[KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md)（3.1、3.2 与第 4 节）是能力域、能力标签与用例清单的**唯一事实源**；[render_suite_report.py](scripts/render_suite_report.py) 校验和渲染时会自动解析该 Markdown 并注入 HTML 模板。目录变更会自动反映到报告。新增自动化用例还要在 `run_suite.py` 的 `CASE_RUNNERS` 中登记实现并核对并发安全。预览会列出目录未实现项 `unimplementedCases` 和已登记但未列入目录的 `unlistedRunners`。若选中尚未实现的项，执行器在登录前中止，改用 `--cases` 明确选择已实现子集。
 
@@ -20,7 +32,7 @@ description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 
 | 报告数据样例 | `kb-suite-001-report.v1` 四态结构参考（非实测结果） | [kb-suite-001-report-sample.json](../../../tests/data/kb-suite-001-report-sample.json) |
 | 多环境对话 CLI 与模板 | `kb_e2e.js` 登录/对话/回读与 `plan/execution/result` 模板 | [kb-test-execution](../kb-test-execution/SKILL.md) |
 | 观测脚本 | `langfuse_fetch.py`、`local_config.py`（v2 observations 直连拉取） | [kb-bug-analyse](../kb-bug-analyse/SKILL.md) |
-| 已确认经验与错误码 | `K-001`～`K-012` 口径校准、BizCode 全量表与环境说明 | [knowledge.md](../../../docs/knowledge.md) / [biz-codes.md](../../../docs/biz-codes.md) / [project.md](../../../docs/project.md) |
+| 已确认经验与错误码 | 按所选用例检索知识条目，按需查业务码和环境映射 | [knowledge.md](../../../docs/knowledge.md) / [biz-codes.md](../../../docs/biz-codes.md) / [project.md](../../../docs/project.md) |
 
 ## 多环境配置与授权映射
 
@@ -78,9 +90,6 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 推荐优先通过参数化执行器 [run_suite.py](scripts/run_suite.py) 调度单用例、局部组合或全量 10 项回归（内置三道门禁渲染与 `try ... finally` 自清理）：
 
 ```bash
-# 预览执行阶段与并行隔离计划（无网络调用、不写入 .runtime/）
-python3 .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --all --parallel --dry-run
-
 # 自动创建独立 Run。并行模式下 CASE-03/05/06/09 逐项串行，CASE-08 独占收尾。prod 须另获授权并加 --confirm-prod
 python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
   --env preprod --all --parallel --task-id TASK-005 \
