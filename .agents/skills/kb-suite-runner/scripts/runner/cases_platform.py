@@ -127,15 +127,59 @@ def _task_ids(text: str) -> set[int]:
     return {_task_id(value) for value in re.findall(pattern, text, re.I)}
 
 
+def _unwrap_tool_output(raw: Any) -> tuple[str, dict[str, Any] | None]:
+    """解包 Langfuse v1/v2 工具输出（兼容 dict、[{"text": "..."}] 及双层转义 JSON 字符串），还原真实换行。"""
+    cur = raw
+    last_dict: dict[str, Any] | None = None
+    for _ in range(5):
+        if isinstance(cur, str):
+            stripped = cur.strip()
+            if not stripped:
+                return "", last_dict
+            if stripped[0] in ('"', "{", "["):
+                try:
+                    parsed = json.loads(stripped)
+                except ValueError:
+                    return stripped, last_dict
+                if isinstance(parsed, (str, dict, list)):
+                    cur = parsed
+                    continue
+            return stripped, last_dict
+        if isinstance(cur, list):
+            texts = [item["text"] for item in cur if isinstance(item, dict) and isinstance(item.get("text"), str)]
+            if len(texts) == 1:
+                cur = texts[0]
+                continue
+            if len(texts) > 1:
+                parts: list[str] = []
+                for txt in texts:
+                    sub_text, sub_dict = _unwrap_tool_output(txt)
+                    if sub_dict is not None and last_dict is None:
+                        last_dict = sub_dict
+                    if sub_text:
+                        parts.append(sub_text)
+                return "\n".join(parts).strip(), last_dict
+            return json.dumps(cur, ensure_ascii=False).strip(), last_dict
+        if isinstance(cur, dict):
+            if set(cur.keys()) == {"text"} and isinstance(cur.get("text"), str):
+                cur = cur["text"]
+                continue
+            last_dict = cur
+            return json.dumps(cur, ensure_ascii=False).strip(), last_dict
+        if cur is None:
+            return "", last_dict
+        return str(cur).strip(), last_dict
+    return (cur.strip() if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False).strip()), last_dict
+
+
 def _tool_result(tool):
-    out = tool.get("output")
-    text = str(out or "").strip()
+    text, obj = _unwrap_tool_output(tool.get("output"))
     if not text:
         raise _ScheduleBlocked("定时任务工具未返回可核验结果")
     if (str(tool.get("level")).upper() in {"ERROR", "WARNING"}
             or re.search(r"❌|失败|未成功|错误|异常|拒绝|无法|未创建|未能创建|已存在|error|fail(?:ed|ure)?\b", text, re.I)
-            or (isinstance(out, dict) and (out.get("success", True) is not True
-                or out.get("ok", True) is not True or out.get("error") or out.get("code", 8) != 8))):
+            or (isinstance(obj, dict) and (obj.get("success", True) is not True
+                or obj.get("ok", True) is not True or obj.get("error") or obj.get("code", 8) != 8))):
         raise _ScheduleFailure("定时任务工具明确返回异常")
     return text
 
@@ -146,11 +190,8 @@ def created_schedule_id(tools: list[dict[str, Any]]) -> int:
     if len(creates) != 1:
         raise _ScheduleBlocked("本轮未取得唯一的创建回执")
     text = _tool_result(creates[0])
-    out = creates[0]["output"]
-    if isinstance(out, str) and out.lstrip().startswith("{"):
-        out = json.loads(out)
-        _tool_result({"output": out})
-    success = isinstance(out, dict) and (out.get("code") == 8 or out.get("success") is True)
+    _, obj = _unwrap_tool_output(creates[0].get("output"))
+    success = isinstance(obj, dict) and (obj.get("code") == 8 or obj.get("success") is True)
     ids = _task_ids(text)
     task_label = re.search(r"任务\s*ID|任务编号|(?<![A-Za-z])task_?id", text, re.I)
     if not task_label or len(ids) != 1 or not (success or re.search(r"创建成功|成功创建|已创建|✅[^\n]*创建", text)):
@@ -159,11 +200,11 @@ def created_schedule_id(tools: list[dict[str, Any]]) -> int:
 
 
 def _turn_tools_match(index: int, names: list[str]) -> bool:
-    """核验定时任务各轮工具顺序；第 2 轮允许在 resume_schedule 后追加 1 次只读 list_schedules 复核。"""
+    """核验定时任务各轮工具顺序；第 2/3 轮允许在变更工具后追加 1 次只读 list_schedules 复核。"""
     expected = _TURN_TOOLS[index - 1]
     if names == expected:
         return True
-    if index == 2 and names == expected + ["list_schedules"]:
+    if index in (2, 3) and names == expected + ["list_schedules"]:
         return True
     return False
 

@@ -632,7 +632,8 @@ def _section_has_real_memory(text: str) -> bool:
     """判定文本中的 ## 长期记忆索引 段落是否包含非空占位真实记忆条目。"""
     if "## 长期记忆索引" not in text:
         return False
-    for match in re.finditer(r"##\s*长期记忆索引[^\n]*\n?(.*?)(?=\n##\s|</account_context_snapshot>|\Z)", text, re.S):
+    pattern = r"##\s*长期记忆索引[^\n]*\n?(.*?)(?=\n##\s|\n\s*个人连接器使用状态[：:]|</account_context_snapshot>|\Z)"
+    for match in re.finditer(pattern, text, re.S):
         body = match.group(1).strip()
         if body not in _EMPTY_MEM_PLACEHOLDERS:
             return True

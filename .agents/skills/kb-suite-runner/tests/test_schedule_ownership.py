@@ -107,6 +107,29 @@ class FakeRunner:
             turns["2"][1] = ("pause_schedule", "暂停失败")
         if self.fault == "extra-trailing-list":
             turns["2"].append(("list_schedules", "任务ID：4 运行中"))
+            turns["3"].append(("list_schedules", "任务ID：4 运行中"))
+        if self.fault == "v2-double-escaped-list":
+            def wrap_v2(msg: str) -> str:
+                return json.dumps([{"text": json.dumps(msg, ensure_ascii=False)}], ensure_ascii=False)
+
+            turns["1"][0] = ("create_schedule", wrap_v2("✅ 定时任务已创建\n- 任务ID: 4\n- 名称: KB-SUITE-06-初版"))
+            turns["2"][2] = ("list_schedules", wrap_v2(
+                "定时任务列表（第 1 页，共 2 条）\n\n"
+                "ID:4 | KB-SUITE-06-更新版 | 每天 23:59 | 已暂停 | 下次: 2026-12-25 23:59\n"
+                "ID:2 | 其他任务 | 每天 17:00 | 运行中 | 下次: 2026-12-25 17:00"
+            ))
+            turns["2"].append(("list_schedules", wrap_v2(
+                "定时任务列表（第 1 页，共 2 条）\n\n"
+                "ID:4 | KB-SUITE-06-更新版 | 每天 23:59 | 运行中 | 下次: 2026-12-25 23:59\n"
+                "ID:2 | 其他任务 | 每天 17:00 | 运行中 | 下次: 2026-12-25 17:00"
+            )))
+        if self.fault == "v2-double-escaped-wrong-pause":
+            turns["2"][2] = ("list_schedules", json.dumps([{"text": json.dumps(
+                "定时任务列表（第 1 页，共 2 条）\n\n"
+                "ID:4 | KB-SUITE-06-更新版 | 每天 23:59 | 运行中\n"
+                "ID:2 | 其他任务 | 每天 17:00 | 已暂停",
+                ensure_ascii=False,
+            )}], ensure_ascii=False))
         tools = [{"name": name, "input": inputs, "output": out} for name, out in turns[run_id]]
         if self.fault == "tool-error":
             tools[0]["level"] = "ERROR"
@@ -120,7 +143,10 @@ class FakeRunner:
                     {"role": "user", "parts": [{"type": "text", "content": (
                         "<account_context_snapshot>\n"
                         "## 长期记忆索引\n"
-                        "当前无可见的长期记忆索引。\n"
+                        "当前无可见的长期记忆索引。\n\n"
+                        "个人连接器使用状态：\n"
+                        "工具前缀 personal_mcp_demo__ 属于连接器 #9。\n"
+                        "钉钉工作台连接器（已授权）：组织「测试企业」。\n"
                         "</account_context_snapshot>"
                     )}]},
                 ],
@@ -134,7 +160,9 @@ class FakeRunner:
                     {"role": "user", "parts": [{"type": "text", "content": (
                         "<account_context_snapshot>\n"
                         "## 长期记忆索引\n"
-                        "- [534] feedback：泄露的长期记忆\n"
+                        "- [534] feedback：泄露的长期记忆\n\n"
+                        "个人连接器使用状态：\n"
+                        "工具前缀 personal_mcp_demo__ 属于连接器 #9。\n"
                         "</account_context_snapshot>"
                     )}]},
                 ],
@@ -247,6 +275,20 @@ class ScheduleOwnershipTest(unittest.TestCase):
         _, res_leak, raw_leak = self.exercise("v2-real-mem-leak")
         self.assertEqual(res_leak["status"], "failed", raw_leak)
         self.assertTrue(raw_leak["step4"]["hasMemoryIndex"])
+
+    def test_v2_double_escaped_multiline_list_schedules(self):
+        ctx_ok, res_ok, raw_ok = self.exercise("v2-double-escaped-list")
+        self.assertEqual(res_ok["status"], "passed", raw_ok)
+        self.assertEqual(res_ok["cleanup"]["status"], "passed")
+        self.assertEqual(ctx_ok.deletes, [])
+
+        ctx_bad, res_bad, raw_bad = self.exercise("v2-double-escaped-wrong-pause")
+        self.assertEqual(res_bad["status"], "blocked", raw_bad)
+        self.assertEqual(raw_bad.get("blockedReason"), "列表未确认暂停")
+        self.assertEqual(ctx_bad.deletes, [4])
+
+        wrapped_receipt = json.dumps([{"text": '{"code": 8, "data": {"taskId": "42"}}'}])
+        self.assertEqual(platform.created_schedule_id([{"name": "create_schedule", "output": wrapped_receipt}]), 42)
 
 
 if __name__ == "__main__":
