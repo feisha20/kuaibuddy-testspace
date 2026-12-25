@@ -542,6 +542,38 @@ def summarize_observations(obs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _msg_text(msg: dict[str, Any]) -> str:
+    """兼容 OpenAI content 与 AgentScope/Langfuse v2 parts 两种消息文本结构。"""
+    content = msg.get("content")
+    if isinstance(content, str) and content:
+        return content
+    chunks: list[str] = []
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, str):
+                chunks.append(item)
+            elif isinstance(item, dict):
+                chunks.append(str(item.get("content") or item.get("text") or ""))
+    parts = msg.get("parts")
+    if isinstance(parts, list):
+        for part in parts:
+            if isinstance(part, dict):
+                chunks.append(str(part.get("content") or part.get("text") or ""))
+            elif isinstance(part, str):
+                chunks.append(part)
+    return "\n".join(c for c in chunks if c)
+
+
+def _parse_gen_input(raw_in: Any) -> Any:
+    """Langfuse v2 中 GENERATION.input 可能为 JSON 字符串，统一解包。"""
+    if isinstance(raw_in, str):
+        try:
+            return json.loads(raw_in)
+        except ValueError:
+            return raw_in
+    return raw_in
+
+
 def extract_sys_and_tools_from_obs(lf_sum: dict[str, Any]) -> tuple[str, list[str], str]:
     """从首个 GENERATION span 的 input 中提取 system prompt、挂载工具名及序列化原文。"""
     raw_str = ""
@@ -551,26 +583,46 @@ def extract_sys_and_tools_from_obs(lf_sum: dict[str, Any]) -> tuple[str, list[st
         if o.get("type") == "GENERATION":
             raw_in = o.get("input")
             raw_str = raw_in if isinstance(raw_in, str) else json.dumps(raw_in, ensure_ascii=False)
-            if isinstance(raw_in, dict) and isinstance(raw_in.get("tools"), list):
-                mounted_tools = [
-                    str(t.get("name") or (t.get("function") or {}).get("name") or "")
-                    for t in raw_in["tools"]
-                    if isinstance(t, dict)
-                ]
-                msgs = raw_in.get("messages") or []
+            parsed = _parse_gen_input(raw_in)
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("tools"), list):
+                    mounted_tools = [
+                        str(t.get("name") or (t.get("function") or {}).get("name") or "")
+                        for t in parsed["tools"]
+                        if isinstance(t, dict)
+                    ]
+                msgs = parsed.get("messages") or []
                 sys_text = "\n".join(
-                    str(m.get("content") or "")
+                    _msg_text(m)
                     for m in msgs
                     if isinstance(m, dict) and m.get("role") == "system"
                 )
-            elif isinstance(raw_in, list):
+            elif isinstance(parsed, list):
                 sys_text = "\n".join(
-                    str(m.get("content") or "")
-                    for m in raw_in
+                    _msg_text(m)
+                    for m in parsed
                     if isinstance(m, dict) and m.get("role") == "system"
                 )
             break
     return sys_text, mounted_tools, raw_str
+
+
+def extract_account_context_snapshots(lf_sum: dict[str, Any]) -> str:
+    """提取首个 GENERATION 用户消息中的 <account_context_snapshot> 注入块（#93803 增量快照）。"""
+    blocks: list[str] = []
+    for o in lf_sum.get("raw", []):
+        if o.get("type") == "GENERATION":
+            parsed = _parse_gen_input(o.get("input"))
+            msgs = parsed.get("messages") or [] if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+            for m in msgs:
+                if isinstance(m, dict) and m.get("role") == "user":
+                    text = _msg_text(m)
+                    if "<account_context_snapshot>" in text:
+                        blocks.extend(
+                            re.findall(r"<account_context_snapshot>.*?</account_context_snapshot>", text, re.S)
+                        )
+            break
+    return "\n".join(blocks)
 
 
 def extract_records(resp_body: dict[str, Any] | None) -> list[dict[str, Any]]:

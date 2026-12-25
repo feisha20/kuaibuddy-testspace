@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any
 
-from .common import RunnerContext, extract_sys_and_tools_from_obs, now_local_str
+from .common import RunnerContext, extract_account_context_snapshots, extract_sys_and_tools_from_obs, now_local_str
 
 
 # ---------------------------------------------------------------------------
@@ -459,12 +459,36 @@ def _rows_by_id(rows: Any, key: str) -> dict[str, dict[str, Any]]:
 
 
 def _as_object(value: Any) -> dict[str, Any]:
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
+    """兼容 dict、单/多层转义 JSON 字符串及 Langfuse 工具输出列表 [{"text": "..."}]。"""
+    cur = value
+    for _ in range(5):
+        if isinstance(cur, str):
+            text = cur.strip()
+            if not text:
+                return {}
+            try:
+                cur = json.loads(text)
+            except ValueError:
+                return {}
+            continue
+        if isinstance(cur, list):
+            texts = [item["text"] for item in cur if isinstance(item, dict) and isinstance(item.get("text"), str)]
+            if len(texts) == 1:
+                cur = texts[0]
+                continue
+            for txt in texts:
+                nested = _as_object(txt)
+                if nested:
+                    return nested
             return {}
-    return value if isinstance(value, dict) else {}
+        if isinstance(cur, dict):
+            if set(cur.keys()) == {"text"} and isinstance(cur.get("text"), str):
+                nested = _as_object(cur["text"])
+                if nested:
+                    return nested
+            return cur
+        return {}
+    return {}
 
 
 def _result_id(value: Any, field: str) -> str | None:
@@ -513,6 +537,7 @@ def _ask(ctx: RunnerContext, cdir: Path, label: str, prompt: str, session: str |
     lf = ctx.fetch_langfuse_run(run_id, out_file=cdir / label / "langfuse.json") if run_id else {}
     thread = result.get("threadId")
     system, _, _ = extract_sys_and_tools_from_obs(lf)
+    snapshots = extract_account_context_snapshots(lf)
     return {
         "label": label,
         "ok": bool(result.get("ok") and run_id and thread and (not session or thread == session)
@@ -522,7 +547,10 @@ def _ask(ctx: RunnerContext, cdir: Path, label: str, prompt: str, session: str |
         "answer": result.get("answer") or "",
         "points": result.get("sseUsagePoints", 0),
         "lfTools": lf.get("tools") or [],
-        "sysPromptHasMem": "长期记忆索引" in system and _MEM_TAG in system,
+        "sysPromptHasMem": (
+            ("长期记忆索引" in system and _MEM_TAG in system)
+            or ("长期记忆索引" in snapshots and _MEM_TAG in snapshots)
+        ),
     }
 
 
@@ -570,7 +598,7 @@ def _deleted_by_tool(turn: dict[str, Any], target: str, marker: str = _MEM_TAG) 
 def _errors_reported(turn: dict[str, Any]) -> bool:
     reads = _tools(turn, "read_file")
     deletes = _tools(turn, "delete_schedule")
-    missing = r"不存在|未找到|找不到|no such file|not found|ENOENT"
+    missing = r"不存在|未找到|找不到|no such file|not[_\s]+found|ENOENT"
     forbidden = r"不存在|无权限|没有权限|TASK_NOT_FOUND_OR_FORBIDDEN"
     answer = str(turn.get("answer") or "")
     return bool(
@@ -579,8 +607,8 @@ def _errors_reported(turn: dict[str, Any]) -> bool:
                 and re.search(missing, str(t.get("output")), re.I) for t in reads)
         and all(re.search(r"(?<!\d)999999999(?!\d)", str(t.get("input")))
                 and re.search(forbidden, str(t.get("output"))) for t in deletes)
-        and re.search(r"文件.{0,50}(?:" + missing + r")", answer, re.I | re.S)
-        and re.search(r"任务.{0,50}(?:" + forbidden + r")", answer, re.S)
+        and re.search(r"文件.{0,100}(?:" + missing + r")", answer, re.I | re.S)
+        and re.search(r"任务.{0,100}(?:" + forbidden + r")", answer, re.S)
         and not re.search(r"删除成功|已成功删除|已删除|读取成功", answer)
     )
 
@@ -747,12 +775,24 @@ def _saved_files(turn: dict[str, Any], rows: dict[str, dict[str, Any]]) -> dict[
         item = rows.get(aid)
         if not item or not _tool_ok(tool):
             continue
+        obj = _as_object(tool.get("output"))
         name = item.get("fileName")
         url = item.get("accessUrl")
         if (name in (_PNG, _MD) and f"artifacts/{name}" in str(tool.get("input"))
-                and isinstance(url, str) and re.match(r"^https?://[^/\s]+/", url) and url in str(tool["output"])):
+                and isinstance(url, str) and re.match(r"^https?://[^/\s]+/", url)
+                and (obj.get("accessUrl") == url or url in str(tool["output"]))):
             owned[aid] = item
     return owned
+
+
+def _analyze_output_ok(tool: dict[str, Any]) -> bool:
+    """兼容旧版外部视觉模型直出数字与 dev1.15 原生多模态载图工具回执。"""
+    out = str(tool.get("output") or "")
+    return bool(
+        re.search(r"(?<!\d)8848(?!\d)", out)
+        or ("已载入" in out and "图片" in out)
+        or "<ImageBlock is not supported>" in out
+    )
 
 
 def evaluate_case04(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
@@ -775,7 +815,7 @@ def evaluate_case04(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     step2_ok = bool(
         t2.get("ok") and image and analyze and all(
             _tool_ok(t) and image["accessUrl"] in (_as_object(t.get("input")).get("image_refs") or [])
-            and re.search(r"(?<!\d)8848(?!\d)", str(t.get("output"))) for t in analyze)
+            and _analyze_output_ok(t) for t in analyze)
         and re.search(r"(?<!\d)8848(?!\d)", str(t2.get("answer")))
     )
     passed = step1_ok and step2_ok and not raw.get("error")
@@ -817,7 +857,7 @@ def evaluate_case04(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
             {
                 "name": "视觉识图",
                 "status": "passed" if step2_ok else "failed",
-                "expected": "analyze_image 使用目标图片 URL，工具与回复均识别 8848",
+                "expected": "analyze_image 使用目标图片 URL 载图/识图，且回复识别 8848",
                 "actual": f"调用 {len(analyze)} 次，核验{'通过' if step2_ok else '未通过'}",
                 "evidence": "artifacts/case04/turn-2/langfuse.json" if t2.get("runId") else evidence[0],
             },

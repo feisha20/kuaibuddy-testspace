@@ -215,6 +215,64 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual((result["status"], result["cleanup"]["status"]), ("failed", "passed"))
         self.assertEqual(set(self.ctx.deletes), set(FILES))
 
+    def test_case03_langfuse_v2_string_input_snapshot_and_file_not_found(self):
+        ctx = self.ctx
+        ctx.tools["session-a-2"][0]["output"] = '[{"text":"Error: File \'/tmp/kb_suite_not_exist_99999.txt\': file_not_found"}]'
+        ctx.answers["session-a-2"] = (
+            "1. **读取文件 `/tmp/kb_suite_not_exist_99999.txt`**：失败，返回 `file_not_found`。\n"
+            "2. **删除定时任务 ID `999999999`**：失败，返回 `❌ 任务不存在或无权限操作`。"
+        )
+        orig_fetch = ctx.fetch_langfuse_run
+
+        def v2_fetch(run_id, out_file):
+            res = orig_fetch(run_id, out_file)
+            payload = {
+                "messages": [
+                    {"role": "system", "parts": [{"type": "text", "content": "无长期记忆索引"}]},
+                    {"role": "user", "parts": [{"type": "text", "content": (
+                        "<account_context_snapshot>\n"
+                        "## 长期记忆索引\n"
+                        "- [202] feedback：KB-SUITE-MEM-TAG\n"
+                        "</account_context_snapshot>"
+                    )}]},
+                ],
+                "tools": [],
+            }
+            res["raw"] = [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]
+            return res
+
+        ctx.fetch_langfuse_run = v2_fetch
+        result = run_case03(ctx)
+        self.assertEqual((result["status"], result["cleanup"]["status"]), ("passed", "passed"), result)
+
+    def test_case04_langfuse_v2_double_escaped_receipt_and_dev115_loader(self):
+        ctx = self.ctx
+        ctx.tools["turn-1"] = [
+            {
+                "name": "save_to_library",
+                "input": json.dumps({"file_path": "artifacts/" + row["fileName"]}, ensure_ascii=False),
+                "output": json.dumps([{"text": json.dumps(json.dumps(row, ensure_ascii=False), ensure_ascii=False)}], ensure_ascii=False),
+            }
+            for row in FILES.values()
+        ]
+        ctx.tools["turn-2"] = [
+            {
+                "name": "analyze_image",
+                "input": json.dumps({"image_refs": [FILES["p"]["accessUrl"]]}, ensure_ascii=False),
+                "output": json.dumps(
+                    [
+                        {"text": "已载入 1 张图片（" + FILES["p"]["accessUrl"] + "），请直接查看下方图片内容。"},
+                        {"text": "<ImageBlock is not supported>"},
+                    ],
+                    ensure_ascii=False,
+                ),
+            }
+        ]
+        result = run_case04(ctx)
+        self.assertEqual((result["status"], result["cleanup"]["status"]), ("passed", "passed"), result)
+        self.assertEqual(set(ctx.deletes), set(FILES))
+        self.assertEqual(list(ctx.files), ["other"])
+
 
 if __name__ == "__main__":
     unittest.main()
