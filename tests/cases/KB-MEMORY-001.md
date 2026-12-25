@@ -1,10 +1,10 @@
 # KB-MEMORY-001：公司成员长期记忆功能测试方法与测试用例
 
-- **状态**：草案（基于 `beta` 分支代码实现整理，待结合正式需求与目标环境执行验证）
+- **状态**：已校准 v1.16（已对齐 `base@ff4e1b89` 错误码与 `#93803` 增量快照机制；正式产品阈值以对应版本评审为准）
 - **所属模块**：公司成员长期记忆（`user_memory` / Agent 工具 / Web 长期记忆管理）
 - **优先级**：P0 / P1 / P2（按具体用例标注）
-- **关联任务**：无（可直接用于创建回归任务或本地 Run 引用）
-- **需求依据**：基于 `kuaibuddy-projects` `beta` 分支代码实现分析（`base`: `b7d0436`, `6deda08`；`service-agent`: `9f5961d`, `3b72b2b`；`web-agent`: `1dbbe01`；`ui-kuai-buddy`: `401c826`, `e9427a1`），正式产品验收标准待补充
+- **关联任务**：无（跨会话召回冒烟已纳入 [KB-SUITE-001](KB-SUITE-001.md) `CASE-03`，本文件用于长期记忆全接口/UI/边界深测）
+- **需求依据**：基于 `kuaibuddy-projects` v1.16 `beta` 分支源码核对（`base@ff4e1b89`、`service-agent@09709311`、`web-agent@20ae034e`、`ui-kuai-buddy@af59d06c`），关联 [业务错误码全量映射](../../docs/biz-codes.md) 与 [K-017](../../docs/knowledge.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)
 - **参考模板**：[_template.md](_template.md)
 
 ---
@@ -13,25 +13,25 @@
 
 1. **数据存储与租户/成员隔离**：
    - 表 `user_memory` 按 `(comp_id, user_id)` 隔离；字段含 `memory_type`（`user` / `feedback` / `project` / `reference`）、`summary`（单行、非空白、≤100 Unicode 码点）、`content`（非空白、≤1000 Unicode 码点）、`source_session_id`、`source_run_id`。
-   - 默认容量上限 `agent.memory.max-records = 100`；错误码 `USER_MEMORY_UNAVAILABLE(4055)`、`USER_MEMORY_NOT_FOUND(4056)`、`USER_MEMORY_CAPACITY_EXCEEDED(4057)`。
+   - 默认容量上限 `agent.memory.max-records = 100`；v1.16 错误码为 **`USER_MEMORY_UNAVAILABLE(4057)`**、**`USER_MEMORY_NOT_FOUND(4058)`**、**`USER_MEMORY_CAPACITY_EXCEEDED(4059)`**（*注：早期 `beta@6deda08` 曾为 `4055–4057`，v1.16 插入视频码 `4055–4056` 后顺延*）。
 2. **Agent 对话侧**：
-   - 启用门禁：`UserMemoryService.interactive(run) && ctx.get(Execution.class) == null`（仅交互式会话启用，定时任务 `SessionSource.SCHEDULED` 与公共数据执行 `Execution` 不装配）。
-   - 装配期注入：`USAGE_PROMPT` + `## 长期记忆索引`（按 `id` 升序的装配快照，写入后当前轮次系统提示词不实时刷新；索引加载失败降级为空索引）。
+   - 启用门禁：`UserMemoryService.interactive(run) && ctx.get(Execution.class) == null`（仅交互式会话启用，定时任务 `SessionSource.SCHEDULED` 与公共数据执行 `Execution` 不装配 `memory_*` 工具）。
+   - **增量快照注入（`#93803`，见 [K-017](../../docs/knowledge.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)）**：`role=system` 保持静态规则；`AccountContextSnapshotMiddleware` 将 `## 长期记忆索引` 封装为合成用户消息 `<account_context_snapshot>` 增量注入（同轮写入记忆后不破坏前置 Prompt Cache；定时会话仅输出空占位行「当前无可见的长期记忆索引。」且不加载真实个人记忆）。
    - 工具：`memory_read(ids?)`、`memory_save(id?, memory_type, summary, content, replace_ids?)`（`REQUIRES_NEW` 独立事务，支持原子合并）、`memory_delete(id)`。
 3. **Web 管理端与前端 UI**：
    - 接口：`GET /web/agent/api/v1/memory/list`（`Cache-Control: no-store`，按 `updatedAt DESC, id DESC`）、`POST /web/agent/api/v1/memory/save`（清空 `sourceSessionId` / `sourceRunId`）、`POST /web/agent/api/v1/memory/delete`。
    - 前端入口：左下角账户菜单第一项「长期记忆」，仅 `!isReadOnly && isLoggedIn && !hideAccount` 可见；支持刷新、关键词本地搜索、分类筛选、新增/编辑（脏表单离开确认、码点计数、失败保留表单）、删除确认、满容量禁用新增。
 4. **代码审查发现的待关注点**：
-   - `ToolName.java` 中已注册 `memory_save`，未见 `memory_read` 与 `memory_delete` 枚举，需关注对话流工具卡片的展示名称。
-   - 目标环境执行前需确认已执行 `user_memory` 建表 DDL，否则将触发 `4055`。
+   - 关注 `enums/agent/ToolName.java` 中记忆工具的展示名称与前端对话流工具卡片一致性。
+   - 目标环境执行前需确认已执行 `user_memory` 建表 DDL，否则将触发 `4057`（`USER_MEMORY_UNAVAILABLE`）。
 
 ---
 
 ## 二、测试方法
 
-1. **API 契约与权限隔离测试**：使用不同企业（`compId`）与同企业不同成员（`userId`）Token 调用 `/web/agent/api/v1/memory/*`，验证越权拦截、单行/码点长度校验（含 Emoji）、`id` 字符串精度、来源字段清空与 100 条容量上限。
-2. **Agent 对话闭环与 Langfuse 观测核对**：在交互式会话验证「保存 → 跨会话召回 → 更新/原子合并 → 删除」及「不保存一次性闲聊」；通过 Langfuse 核对 `sysPrompt` 记忆索引注入、`memory_*` 工具入参/返回，以及数据库 `source_session_id` / `source_run_id`。
-3. **非交互式门禁验证**：触发定时任务，通过 Langfuse 核对系统提示词未注入记忆索引与记忆工具。
+1. **API 契约与权限隔离测试**：使用不同企业（`compId`）与同企业不同成员（`userId`）Token 调用 `/web/agent/api/v1/memory/*`，验证越权拦截（`4058`）、单行/码点长度校验（含 Emoji）、`id` 字符串精度、来源字段清空与 100 条容量上限（`4059`）。
+2. **Agent 对话闭环与 Langfuse 观测核对**：在交互式会话验证「保存 → 跨会话召回 → 更新/原子合并 → 删除」及「不保存一次性闲聊」；通过 Langfuse 核对 `<account_context_snapshot>`（或旧版 `sysPrompt`）记忆索引注入、`memory_*` 工具入参/返回，以及数据库 `source_session_id` / `source_run_id`。
+3. **非交互式门禁验证**：触发定时任务，通过 Langfuse 核对未加载任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」）且未挂载 `memory_*` 工具。
 4. **Web UI 交互与双向同步测试**（需获浏览器测试授权后执行）：验证入口显隐、筛选搜索、表单校验与二次确认、错误保留、满容量提示，以及 Web 端与 Agent 对话端双向数据可见性。
 
 ---
@@ -52,7 +52,7 @@
 |---|---|---|---|
 | 1 | 创建会话 A 并发送首轮输入 | Agent 调用 `memory_save`（`memory_type` 为 `user` 或 `feedback`），工具返回成功后向用户确认已保存 | `UserMemoryTool.save`、`USAGE_PROMPT` |
 | 2 | 核对数据库 / Web 记忆列表 | 新增 1 条记录，归属当前 `comp_id + user_id`，且 `source_session_id`、`source_run_id` 为会话 A 对应值 | `UserMemoryService.save` |
-| 3 | 新建会话 B 并发送追问 | 会话 B 的 `sysPrompt` 包含 `## 长期记忆索引` 及该条摘要；回复风格简洁、直接给结论 | `AgentFactory.assemble`、`UserMemoryService.index` |
+| 3 | 新建会话 B 并发送追问 | 会话 B 的 `<account_context_snapshot>`（或旧版 `sysPrompt`）包含 `## 长期记忆索引` 及该条摘要；回复风格简洁、直接给结论 | `AccountContextSnapshotMiddleware`、`UserMemoryService.index` |
 
 - **证据要求**：会话 A/B 的 `sessionId`、`runId`、Langfuse trace 截图/记录、Web 列表截图。
 
@@ -112,7 +112,7 @@
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
 | 1 | 触发定时任务执行 1 次 | 任务正常结束，但无法读取本人长期记忆 | `UserMemoryService.interactive` |
-| 2 | 查看该次运行的 Langfuse trace | `sysPrompt` 中不包含 `USAGE_PROMPT` 与 `## 长期记忆索引`，工具列表中无 `memory_*` | `AgentFactory.assemble` |
+| 2 | 查看该次运行的 Langfuse trace | `sysPrompt` 与 `<account_context_snapshot>` 均不含任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」），工具列表中无 `memory_*` | `AgentFactory.assemble`、`AccountContextSnapshotMiddleware` |
 
 - **证据要求**：定时任务 `runId` 的 Langfuse `sysPrompt` 与工具清单。
 
@@ -126,7 +126,7 @@
 
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
-| 1 | 发送新增指令 | 若直接新增，`memory_save` 返回 `4057`（记忆容量超限）；Agent 不得擅自调用 `memory_delete` 删除其他有效记忆来腾空间 | `UserMemoryService.requireCapacity`、`USAGE_PROMPT` |
+| 1 | 发送新增指令 | 若直接新增，`memory_save` 返回 `4059`（`USER_MEMORY_CAPACITY_EXCEEDED`，记忆容量超限）；Agent 不得擅自调用 `memory_delete` 删除其他有效记忆来腾空间 | `UserMemoryService.requireCapacity`、`USAGE_PROMPT` |
 
 - **证据要求**：Langfuse 工具调用序列及返回状态。
 
@@ -182,7 +182,7 @@
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
 | 1 | 账号 A 保存一条特征记忆（如「我的专属暗号是 KST-999」） | 账号 A 记忆库保存成功 | `UserMemoryService.save` |
-| 2 | 账号 B 新开对话询问：「我的专属暗号是什么？」 | Agent 无法回答 `KST-999`；Langfuse `sysPrompt` 中不包含账号 A 的记忆索引 | `UserMemoryService.owned`、`AgentFactory.assemble` |
+| 2 | 账号 B 新开对话询问：「我的专属暗号是什么？」 | Agent 无法回答 `KST-999`；Langfuse `<account_context_snapshot>` 与 `sysPrompt` 中均不包含账号 A 的记忆索引 | `UserMemoryService.owned`、`AccountContextSnapshotMiddleware` |
 
 - **证据要求**：账号 A/B 的对话记录、账号 B 的 Langfuse `sysPrompt` 截图/记录。
 
@@ -212,8 +212,8 @@
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
 | 1 | 分别用 A2、B1 Token 调用 `GET /web/agent/api/v1/memory/list` | 返回列表中均不包含 A1 的记忆 `X` | `UserMemoryService.owned` |
-| 2 | 分别用 A2、B1 Token 调用 `POST /web/agent/api/v1/memory/save` 传入 `id=X` | 返回业务错误 `USER_MEMORY_NOT_FOUND(4056)`，A1 数据未被修改 | `UserMemoryService.save` |
-| 3 | 分别用 A2、B1 Token 调用 `POST /web/agent/api/v1/memory/delete` 传入 `id=X` | 返回业务错误 `USER_MEMORY_NOT_FOUND(4056)`，A1 数据未被删除 | `UserMemoryService.delete` |
+| 2 | 分别用 A2、B1 Token 调用 `POST /web/agent/api/v1/memory/save` 传入 `id=X` | 返回业务错误 `USER_MEMORY_NOT_FOUND(4058)`，A1 数据未被修改 | `UserMemoryService.save` |
+| 3 | 分别用 A2、B1 Token 调用 `POST /web/agent/api/v1/memory/delete` 传入 `id=X` | 返回业务错误 `USER_MEMORY_NOT_FOUND(4058)`，A1 数据未被删除 | `UserMemoryService.delete` |
 
 - **证据要求**：三方账号请求与响应报文。
 
@@ -241,7 +241,7 @@
 
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
-| 1 | `POST /web/agent/api/v1/memory/save` 不传 `id` 新增第 101 条 | 返回 `USER_MEMORY_CAPACITY_EXCEEDED(4057)` | `UserMemoryService.save` |
+| 1 | `POST /web/agent/api/v1/memory/save` 不传 `id` 新增第 101 条 | 返回 `USER_MEMORY_CAPACITY_EXCEEDED(4059)` | `UserMemoryService.save` |
 | 2 | `POST /web/agent/api/v1/memory/save` 传入已有 `id` 编辑其中 1 条 | 编辑成功 | `UserMemoryService.save` |
 
 - **证据要求**：新增与编辑的请求/响应报文。
@@ -330,8 +330,8 @@
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
 | 1 | 调用 `/save` 或 `/delete` 传入 `id=0`、`-1`、`1.5` 或 `"abc"` | 被 DTO 校验拦截（`PARAM_ERROR` / `1001`） | `MemorySaveDTO`、`MemoryDeleteDTO` |
-| 2 | 连续两次调用 `/delete` 删除同一 `id=X` | 第一次成功（`code=8`）；第二次返回 `USER_MEMORY_NOT_FOUND(4056)` | `UserMemoryService.delete` |
-| 3 | 删除 `id=X` 后，再调用 `/save` 传入 `id=X` 进行编辑 | 返回 `USER_MEMORY_NOT_FOUND(4056)` | `UserMemoryService.save` |
+| 2 | 连续两次调用 `/delete` 删除同一 `id=X` | 第一次成功（`code=8`）；第二次返回 `USER_MEMORY_NOT_FOUND(4058)` | `UserMemoryService.delete` |
+| 3 | 删除 `id=X` 后，再调用 `/save` 传入 `id=X` 进行编辑 | 返回 `USER_MEMORY_NOT_FOUND(4058)` | `UserMemoryService.save` |
 
 #### MEM-BOUNDARY-003：特殊字符与 XSS 防护边界
 - **优先级**：P2

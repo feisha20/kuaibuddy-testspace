@@ -16,9 +16,8 @@
 ## 关联资产
 - 设计方法：[kb-test-design](../.agents/skills/kb-test-design/SKILL.md)。
 - 执行方法：[kb-test-execution](../.agents/skills/kb-test-execution/SKILL.md)。
-- 用例：[KB-DIALOG-001](../tests/cases/KB-DIALOG-001.md)，当前为待完善草案。
-- 自动化脚本：无；取得接口契约和执行方式后再评估。
-- 数据：[dialogue-example.json](../tests/data/dialogue-example.json)，仅为虚构输入，须结合正式场景确认后使用。
+- 用例：原早期空壳草案 `KB-DIALOG-001` 与虚构样例 `dialogue-example.json` 已于 `2026-12-25` 退场，基础对话与多轮回归统一由 [KB-SUITE-001](../tests/cases/KB-SUITE-001.md) 承接。
+- 自动化脚本：见 [TASK-005](TASK-005-核心能力跨环境回归.md) 关联的 `kb-suite-runner`。
 
 ## 前置条件
 - 确认目标环境、被测版本、所选 Agent／配置、测试账号角色及对话执行授权。

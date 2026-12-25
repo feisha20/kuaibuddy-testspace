@@ -20,7 +20,7 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 - 适用条件：所有通过 `/api/v1/agent/run` 发起的 Agent 执行会话
 - 结论或建议：后端 `RunLifecycle` 独立订阅执行，`RunObservation` 负责 SSE 旁路转发与事件缓存。客户端断开 SSE 连接或刷新页面不会停止 Run，也不会改变 Run 终态（`RUNNING` → `SUCCEEDED`/`FAILED`/`CANCELLED`）。恢复观察应调用 `/api/v1/agent/run/observe?threadId=...` 或 `/api/v1/agent/run/active`，中止执行需显式调用 `/api/v1/agent/run/cancel`。测试并发或重连场景时不能将“断开请求”等同于“取消执行”。
 - 依据：`service-agent` `AgentServiceImpl.java`、`RunLifecycle.java`、`RunObservation.java`、`AgentController.java`；`ui-kuai-buddy/CONTEXT.md`
-- 关联任务／用例：[TASK-001](../tasks/TASK-001-基础对话回归.md)、[KB-DIALOG-001](../tests/cases/KB-DIALOG-001.md)
+- 关联任务／用例：[TASK-005](../tasks/TASK-005-核心能力跨环境回归.md)、[KB-SUITE-001](../tests/cases/KB-SUITE-001.md)（`CASE-08`；原历史草案 `TASK-001`/`KB-DIALOG-001` 已退场）
 - 确认人：Agent 代码核查（用户授权知识沉淀）
 - 最近核对日期：2026-11-18
 - 失效条件或复核提示：若后续调整 `RunObservation` 断连取消策略需重新核对
@@ -312,7 +312,7 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
   2. **COS 内容身份核验与失败护栏（`#94255`）**：`VideoAssetLifecycleSupport.contentIdentity` 已改为单例 `cos.getObjectMetadata(objectKey)` 并在异常时输出含 `attachmentId`/`objectKey`/`elapsedMs`/`statusCode`/`requestId` 的脱敏 `WARN` 日志（不含签名），配合 `mediaFallbackGuard` 阻止失败后无休止回退沙箱本地转写。
   3. **缓存、静音与跨服务日志口径**：① 相同音频跨会话二次转写命中缓存可毫秒级返回且零重复扣费；② 纯静音音频转写为空文本且 `charged_points = 0.00`；③ 超 480s 长音频由 `service-video` 自动无重编码分片调 MiniMax（59m41s 约 8 片）；④ `service-video` 的 `VideoProviderHttp` ELK 日志未携带 `attachmentId` / `mediaRequestId`，跨服务追踪时须结合 `video_call` 记录与时间窗定位。
 - 依据：禅道 `#94223`、`#94255`（`service-agent` `dev1.16@22f5ac85`，`2026-12-24` 测试环境 59m41s MP3 8 片转写与 72 条专项对抗实测关闭）
-- 关联任务／用例：[KB-V116-001](../tests/cases/KB-V116-001.md)、[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)
+- 关联任务／用例：[KB-MEDIA-001](../tests/cases/KB-MEDIA-001.md)（`MED-002`）、[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)
 - 确认人：用户确认沉淀（2026-12-25）
 - 最近核对日期：2026-12-25
 - 失效条件或复核提示：内部专家放开音视频分析工具、分片阈值变更或 `service-video` 补齐 `attachmentId` 日志 MDC 时复核

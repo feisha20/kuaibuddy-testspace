@@ -141,12 +141,13 @@ def parse_in(raw):
         raw = json.loads(raw)
     return (raw.get('messages') or [], raw.get('tools') or []) if isinstance(raw, dict) else (raw, [])
 
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 parsed_first = {}
 for label, rid in RUNS:
     flt = json.dumps([{'type': 'stringObject', 'column': 'metadata', 'key': 'run_id', 'operator': '=', 'value': rid}])
     url = f'{host}/api/public/v2/observations?fields=core,usage,io,model&filter={urllib.parse.quote(flt)}'
     req = urllib.request.Request(url, headers={'Authorization': f'Basic {auth}'})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with opener.open(req, timeout=15) as resp:
         obs = json.loads(resp.read().decode()).get('data', [])
     gens = sorted([o for o in obs if o.get('type') == 'GENERATION'], key=lambda x: x.get('startTime', ''))
     for idx, g in enumerate(gens, 1):
@@ -166,7 +167,7 @@ for a, b in zip(keys, keys[1:]):
     mb, tb = parsed_first[b]
     sa = '\n'.join(msg_text(m) for m in ma if m.get('role') == 'system')
     sb = '\n'.join(msg_text(m) for m in mb if m.get('role') == 'system')
-    common = sum(1 for _ in iter(lambda: None, 1)) if False else 0
+    common = 0
     for x, y in zip(ma, mb):
         if (x.get('role'), x.get('name'), msg_text(x)) != (y.get('role'), y.get('name'), msg_text(y)):
             break
