@@ -34,7 +34,7 @@ TASK_FIELDS = {'name', 'executionID', 'type', 'assignedTo', 'estStarted', 'deadl
                'pri', 'estimate', 'module', 'story', 'desc', 'parent'}
 TESTTASK_FIELDS = {'productID', 'name', 'build', 'execution', 'type', 'owner',
                    'status', 'begin', 'end', 'desc'}
-ACTIONS = {'case.create', 'case.review', 'bug.create', 'bug.update', 'bug.close', 'bug.attach', 'task.create', 'task.start', 'task.delete',
+ACTIONS = {'case.create', 'case.review', 'bug.create', 'bug.update', 'bug.close', 'bug.comment', 'bug.attach', 'task.create', 'task.start', 'task.delete',
            'testtask.create', 'testtask.linkcase', 'testtask.unlinkcase', 'result.submit', 'result.report', 'task.update', 'case.update', 'task.finish', 'task.activate'}
 RESULTS = {'pass', 'fail', 'blocked'}
 
@@ -365,6 +365,10 @@ def validate_operation(op):
                 expected['storyId'] >= 0 and isinstance(expected.get('lastEditedDate'), str) and
                 expected.get('status') in {'active', 'resolved'},
                 '关闭Bug需要targetId及expected.storyId/lastEditedDate/status，状态须为active或resolved。')
+    elif action == 'bug.comment':
+        require(positive(op.get('targetId')) and type(expected.get('storyId')) is int and
+                expected['storyId'] >= 0 and isinstance(expected.get('lastEditedDate'), str),
+                '添加Bug备注需要targetId及expected.storyId/lastEditedDate，未修改时lastEditedDate用空字符串。')
     elif action == 'bug.update':
         require(positive(op.get('targetId')) and isinstance(expected.get('lastEditedDate'), str),
                 '修改 Bug 需 targetId 和读取时的 expected.lastEditedDate；未编辑过时可为空字符串。')
@@ -393,6 +397,7 @@ def validate_operation(op):
         'bug.create': (BUG_FIELDS, {'productID', 'title', 'openedBuild', 'steps'}),
         'bug.update': (BUG_FIELDS - {'productID'}, set()),
         'bug.close': ({'comment'}, {'comment'}),
+        'bug.comment': ({'comment'}, {'comment'}),
         'bug.attach': ({'path', 'filename', 'sha256', 'size'}, {'path', 'filename', 'sha256', 'size'}),
         'task.create': (TASK_FIELDS, {'name', 'executionID'}),
         'task.start': ({'left', 'consumed', 'assignedTo', 'realStarted', 'comment'}, {'left', 'consumed', 'assignedTo'}),
@@ -408,6 +413,8 @@ def validate_operation(op):
     require(set(data) <= fields and required <= set(data), 'data 存在未知字段或缺少必填字段，请查 references/commands.md。')
     if action == 'bug.close':
         require(isinstance(data['comment'], str) and data['comment'].strip(), '关闭Bug需提供非空comment，说明实际关闭依据。')
+    if action == 'bug.comment':
+        require(isinstance(data['comment'], str) and data['comment'].strip(), '添加Bug备注需提供非空comment。')
     if action == 'task.delete':
         require(isinstance(data['reason'], str) and data['reason'].strip(), '删除任务需提供非空reason，说明删除依据。')
     if action == 'bug.attach':
@@ -585,6 +592,16 @@ def preflight(client, op):
         return {'before': {'id': number_id(task['id']), 'execution': number_id(task['execution']),
                            'parent': int(task.get('parent') or 0), 'status': task.get('status'),
                            'type': task.get('type')}}
+    if action == 'bug.comment':
+        bug = client.detail('bug', op['targetId'])
+        expected = op['expected']
+        require(str(bug.get('id')) == str(op['targetId']) and
+                str(bug.get('deleted', 0)) in {'0', '', 'False', 'false'},
+                '目标Bug不存在、编号不匹配或已删除。', 'CONFLICT')
+        require(str(bug.get('story') or 0) == str(expected['storyId']) and
+                (bug.get('lastEditedDate') or '') == expected['lastEditedDate'],
+                'Bug关联需求或修改时间已变化，停止添加备注。', 'CONFLICT')
+        return {'before': {k: bug.get(k) for k in ('status', 'story', 'assignedTo', 'pri', 'severity', 'type', 'lastEditedDate')}}
     if action == 'bug.close':
         bug = client.detail('bug', op['targetId'])
         expected = op['expected']
@@ -760,6 +777,21 @@ def submit(client, op):
                 '删除任务响应未明确成功，需要核查远端。', 'INVALID_RESPONSE')
         return {'id': op['targetId'], 'execution': context['before']['execution'],
                 'parent': context['before']['parent']}
+    if action == 'bug.comment':
+        context = preflight(client, op)
+        # 22.2 动态路由按位置映射参数，必须保持 objectType 在 objectID 之前。
+        response = client.request(
+            'POST',
+            '/actions/comment',
+            {'comment': data['comment']},
+            params=[('objectType', 'bug'), ('objectID', op['targetId'])],
+        )
+        require(isinstance(response, dict) and response.get('status') == 'success',
+                '备注响应未明确成功，需要核查远端。', 'INVALID_RESPONSE')
+        action_id = response.get('data')
+        require(positive(action_id) or (isinstance(action_id, str) and bool(re.fullmatch(r'[1-9]\d*', action_id))),
+                '备注响应缺少有效actionID，需要核查远端。', 'INVALID_RESPONSE')
+        return {'id': op['targetId'], 'actionId': number_id(action_id), 'before': context['before']}
     if action == 'bug.close':
         context = preflight(client, op)
         response = client.request('PUT', f"/bugs/{op['targetId']}/close", data)
@@ -873,7 +905,7 @@ def normalized_text(value):
 def normalized_bug_steps(value):
     # 编辑器会移除相邻块元素间的换行；保留段内文字、空格及内联标签。
     value = normalized_text(value)
-    return re.sub(r'(</(?:p|ol|ul|li|div|h[1-6])>)\s+(?=<(?:p|ol|ul|li|div|h[1-6])(?:\s|>))',
+    return re.sub(r'(</?(?:p|ol|ul|li|div|h[1-6])(?:\s[^>]*)?>)\s+(?=</?(?:p|ol|ul|li|div|h[1-6])(?:\s|>))',
                   r'\1', value, flags=re.I)
 
 
@@ -905,6 +937,33 @@ def verify(client, op, remote):
         return {'id': number_id(remote['id']), 'execution': remote['execution'],
                 'parent': remote['parent'], 'deleted': True,
                 'verifyMode': 'not_found_and_absent_from_execution'}
+    if action == 'bug.comment':
+        try:
+            bug, actions = bug_actions_info(client, op['targetId'])
+        except QAError as e:
+            raise QAError('VERIFY_FAILED', f'Bug备注回读失败：{e}') from None
+        matches = [a for a in actions if str(a.get('id')) == str(remote['actionId'])]
+        require(len(matches) == 1, '回读未找到唯一的备注记录，已提交操作不会自动重发。', 'VERIFY_FAILED')
+        item = matches[0]
+        require(str(item.get('objectType', '')).lower() == 'bug' and
+                str(item.get('objectID')) == str(op['targetId']) and
+                str(item.get('action', '')).lower() == 'commented' and
+                bool(item.get('actor')) and bool(item.get('date')) and
+                not str(item['date']).startswith('0000-'),
+                '备注对象、动作类型、操作人或时间回读不一致。', 'VERIFY_FAILED')
+        require(normalized_bug_steps(item.get('comment')) == normalized_bug_steps(data['comment']),
+                '回读Bug备注内容不一致。', 'VERIFY_FAILED')
+        for field in ('status', 'story', 'assignedTo', 'pri', 'severity', 'type'):
+            actual = bug.get(field)
+            if isinstance(actual, dict) and 'account' in actual:
+                actual = actual['account']
+            wanted = remote['before'].get(field)
+            if isinstance(wanted, dict) and 'account' in wanted:
+                wanted = wanted['account']
+            require(normalized_text(actual) == normalized_text(wanted),
+                    f'添加备注后原字段 {field} 已改变。', 'VERIFY_FAILED')
+        return {'id': number_id(bug['id']), 'actionId': number_id(item['id']),
+                'action': item.get('action'), 'actor': item.get('actor'), 'date': item.get('date')}
     if action == 'bug.close':
         bug = client.detail('bug', op['targetId'])
         require(str(bug.get('id')) == str(op['targetId']) and bug.get('status') == 'closed' and
@@ -1180,6 +1239,17 @@ def apply_plan(client, plan, journal, account):
     return {'ok': True, 'completed': completed}
 
 
+def bug_actions_info(client, bug_id):
+    value = client.request('GET', f'/bugs/{number_id(bug_id)}')
+    require(isinstance(value, dict), 'Bug详情响应结构异常。', 'INVALID_RESPONSE')
+    bug, actions = value.get('bug'), value.get('actions')
+    require(isinstance(bug, dict) and str(bug.get('id')) == str(bug_id) and isinstance(actions, (list, dict)),
+            'Bug详情或操作历史不可核实。', 'INVALID_RESPONSE')
+    actions = list(actions.values()) if isinstance(actions, dict) else actions
+    require(all(isinstance(a, dict) for a in actions), 'Bug操作历史包含异常条目。', 'INVALID_RESPONSE')
+    return bug, actions
+
+
 def review_info(client, case_id):
     # 已评审的用例不能再进入review表单；从详情读取完整操作历史。
     value = client.request('GET', f'/testcases/{number_id(case_id)}')
@@ -1288,7 +1358,7 @@ def parser():
     login.add_argument('--password-env', default='ZENTAO_PASSWORD')
     login.add_argument('--save-password', action='store_true', help='将密码保存在本机0600配置，支持自动重新登录')
     read = sub.add_parser('read', help='读取列表、详情或需求上下文')
-    read.add_argument('resource', choices=['products', 'projects', 'executions', 'stories', 'story', 'context', 'cases', 'case', 'review', 'bugs', 'bug', 'bugform', 'bugimage', 'testtasks', 'testtask', 'results', 'builds', 'tasks', 'task', 'users', 'user'])
+    read.add_argument('resource', choices=['products', 'projects', 'executions', 'stories', 'story', 'context', 'cases', 'case', 'review', 'bugs', 'bug', 'bugactions', 'bugform', 'bugimage', 'testtasks', 'testtask', 'results', 'builds', 'tasks', 'task', 'users', 'user'])
     read.add_argument('--id', type=int)
     read.add_argument('--scope', choices=['product', 'project', 'execution'])
     read.add_argument('--scope-id', type=int)
@@ -1384,6 +1454,15 @@ def run(args):
                    str(f.get('objectID')) == str(bug_id) and f.get('objectType') == 'bug']
         require(len(matches) == 1 and matches[0].get('extension') == 'png', '未找到该Bug唯一关联的PNG附件。')
         return {'ok': True, 'bugId': bug_id, 'fileId': file_id, 'data': client.probe_png(matches[0].get('webPath'))}
+    if resource == 'bugactions':
+        bug, actions = bug_actions_info(client, args.id)
+        return {'ok': True, 'data': {
+            'bugId': number_id(bug['id']),
+            'status': bug.get('status'),
+            'lastEditedDate': bug.get('lastEditedDate') or '',
+            'actions': [{k: a.get(k) for k in ('id', 'objectType', 'objectID', 'actor', 'action', 'date', 'comment')}
+                        for a in actions]
+        }}
     if resource == 'bugform':
         require(args.scope == 'product' and positive(args.scope_id), 'Bug创建表单需要产品范围。')
         return {'ok': True, 'data': client.request('GET', '/bugs/create', params={'productID': args.scope_id})}

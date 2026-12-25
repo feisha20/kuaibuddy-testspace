@@ -42,6 +42,15 @@
 | 测试单追加关联用例 | PUT v2/testtasks/{id}/linkCase | 已回读新增执行条目，原条目和历史结果保留 |
 | 用户整体结果报告 | PUT v2/testtasks/batchRun | 实机保存模拟整例失败，步骤结果留空 |
 | 删除任务 | DELETE v2/tasks/{id} | 实机按「先子后父」删除冲刺 884 的 42 条已关闭任务（39 devel / 2 misc / 1 test，13 父 + 29 子），全部 verified 并全量核对剩余集合一致 |
+| 读取 Bug 操作历史/备注 | GET v2/bugs/{id}（`actions` 字段） | 实机已核验 `#94193` 的 `actions` 列表含 `id`/`objectType`/`objectID`/`actor`/`action`/`date`/`comment` |
+| Bug 添加备注 | POST v2/actions/comment | 实机已在 `#94193` 写入结构化 HTML 备注（`actionId=15531298`，`action=commented`），回读正文一致且原字段与 `lastEditedDate` 未变 |
+
+## Bug 添加备注（`bug.comment`）实机与源码核实（2026-12-22）
+
+- **接口与参数顺序依据**：`zentaopms_22.2_20260527` 的 `module/action/control.php::comment(string $objectType, int $objectID)` 原生支持 `RUN_MODE == 'api'` 并返回 `{"status":"success","data":<actionID>}`；经 `framework/api/router.class.php::routeV2` + `setParams` 按位置映射参数，必须以有序查询参数 `params=[('objectType', 'bug'), ('objectID', bugID)]` 发送 `POST /api.php/v2/actions/comment`，请求体为 `{"comment": "..."}`。
+- **回读与防篡改**：复用 `GET /api.php/v2/bugs/{id}` 返回的 `actions`（兼容 `list` 与 `dict` 两种形态），按 `actionID` 精确核验 `objectType=bug`、`objectID`、`action=commented`、`actor`、`date` 及备注正文，并断言原 Bug 的 `status`/`story`/`assignedTo`/`pri`/`severity`/`type` 未变化。实机 `#94193` 验证通过（`actionId=15531298`，`actor=linjt`，`date=2026-12-22 18:34:10`，`lastEditedDate` 保持 `2026-12-22 18:12:36` 不变）。
+- **富文本白名单避坑**：22.2 `config/config.php` 第 169 行 `$config->allowedTags` 包含 `<p>`、`<span>`、`<strong>`、`<ul>`、`<ol>`、`<li>`、`<br>`、`<a>`、`<pre>` 等，**不含 `<code>`**；备注中若使用 `<code>` 会被服务端 HTMLPurifier 剥离并触发回读 `VERIFY_FAILED`。另将 `normalized_bug_steps` 放宽至同时归一化相邻开/闭块标签间的纯空白（不影响段内文字与空格）。
+- **未验证边界**：未在其他对象类型（`task`/`story`/`testcase`）或 `resolved`/`closed` 状态 Bug 上做实机写入验证；未验证备注附件上传与编辑备注（`editComment`）。
 
 ## 任务删除（`task.delete`）实机与源码核实（2026-12-21）
 

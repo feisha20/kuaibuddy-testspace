@@ -36,6 +36,7 @@ python3 scripts/zentao_qa.py read cases --scope product --scope-id 1 --story-id 
 python3 scripts/zentao_qa.py read case --id 789
 python3 scripts/zentao_qa.py read bugs --scope execution --scope-id 697 --all
 python3 scripts/zentao_qa.py read bug --id 100
+python3 scripts/zentao_qa.py read bugactions --id 100
 python3 scripts/zentao_qa.py read builds --scope execution --scope-id 697 --all
 python3 scripts/zentao_qa.py read testtasks --scope execution --scope-id 697 --all
 python3 scripts/zentao_qa.py read testtask --id 456
@@ -64,6 +65,16 @@ python3 scripts/zentao_qa.py read users --kw hjl --exact   # 账号/姓名/拼�
 `context` 组合需求详情、产品下按需求过滤后的全部用例及Bug；附件不下载。单页查询 `complete=false`，`--all` 从第1页取完后 `complete=true`。部分详情无权限时整体失败，不伪装成“没有相关记录”。
 
 ## 写入计划
+
+### Bug添加备注
+
+仅在用户授权给指定Bug追加备注时使用。先读取 `read bug --id BugID`（或 `read bugactions --id BugID`），把当前关联需求（无需求填0）和修改时间填入计划。支持对 `active`/`resolved`/`closed` 状态的Bug添加原生 `commented` 备注，不修改Bug正文、状态或业务字段。富文本仅使用禅道22.2白名单标签（如 `<p>`、`<strong>`、`<ul>`、`<ol>`、`<li>`、`<span>`、`<br>`），不要使用 `<code>`（会被服务端 HTMLPurifier 剥离，引发回读 `VERIFY_FAILED`）。
+
+```json
+{"schemaVersion":1,"operations":[{"key":"bug-40-comment-1","action":"bug.comment","targetId":40,"expected":{"storyId":0,"lastEditedDate":"2026-12-22 10:00:00"},"data":{"comment":"<p><strong>结论</strong>：已核实原因与修复建议。</p>"}}]}
+```
+
+示例编号、时间和正文须替换为真实值。离线校验与提交沿用 `plan` / `apply --commit` 与同一防重账本；成功后回读 `actions` 核对唯一 `actionId`、`objectType=bug`、`action=commented`、`actor`、`date`、正文以及原核心字段未变。`VERIFY_FAILED` 仅重做回读，`UNCERTAIN_WRITE` 停止并先用 `read bugactions` 核查远端，禁止换 key 或删除账本重发。
 
 ### 关闭Bug
 
@@ -135,6 +146,7 @@ python3 scripts/zentao_qa.py apply --file private/plan.json --commit
 | `bug.attach` | path、filename、sha256、size | 无 |
 | `bug.update` | 至少一个待修改字段 | title、severity、pri、type、openedBuild、steps、project、execution、story、assignedTo、bugLabel、responsible |
 | `bug.close` | targetId、expected.storyId/status/lastEditedDate；data.comment（非空关闭依据） | 无 |
+| `bug.comment` | targetId、expected.storyId/lastEditedDate；data.comment（非空备注正文） | 无 |
 | `task.create` | name、executionID | parent、type（仅test）、assignedTo、estStarted、deadline、pri、estimate、module、story、desc |
 | `task.start` | left、consumed、assignedTo | realStarted、comment |
 | `task.finish` | targetId、expected.storyId/lastEditedDate；data.currentConsumed、consumed、assignedTo、realStarted | comment |
