@@ -188,6 +188,46 @@ def _is_error_obs(obs):
     return False
 
 
+def extract_finish_reasons(obs):
+    """兼容 Langfuse v4 metadata.attributes 嵌套键与扁平键，提取 finish_reasons 列表。"""
+    meta = obs.get("metadata")
+    if not isinstance(meta, dict):
+        return []
+    candidates = []
+    attrs = meta.get("attributes")
+    if isinstance(attrs, dict):
+        candidates.extend([
+            attrs.get("gen_ai.response.finish_reasons"),
+            attrs.get("finish_reasons"),
+            attrs.get("finish_reason"),
+        ])
+    candidates.extend([
+        meta.get("gen_ai.response.finish_reasons"),
+        meta.get("finish_reasons"),
+        meta.get("finish_reason"),
+    ])
+    for raw in candidates:
+        if raw is None or raw == "":
+            continue
+        val = raw
+        if isinstance(val, str):
+            stripped = val.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("["):
+                try:
+                    val = json.loads(stripped)
+                except ValueError:
+                    val = [stripped]
+            else:
+                val = [stripped]
+        if isinstance(val, list):
+            items = [str(x).strip() for x in val if x is not None and str(x).strip()]
+            if items:
+                return items
+    return []
+
+
 def summarize_trace(trace_id, session_id, observations, run_id=None):
     """提炼单条 trace 的结构化用量、缓存命中率、工具序列与错误摘要。"""
     sorted_obs = sorted(observations, key=lambda o: o.get("startTime", ""))
@@ -236,6 +276,7 @@ def summarize_trace(trace_id, session_id, observations, run_id=None):
                 "totalInput": total_in,
                 "output": output,
                 "cacheHitRate": compute_cache_hit_rate(inp, cached),
+                "finishReasons": extract_finish_reasons(obs),
                 "level": obs.get("level") or "",
                 "statusMessage": obs.get("statusMessage") or "",
             })
@@ -334,6 +375,9 @@ def format_observation(obs):
         lines.append(f"- 用量: input={inp}, cached={cached}, total_in={inp + cached}, output={out}, cache_hit={hit_str}")
     if obs.get("totalPrice") is not None:
         lines.append(f"- 价格: total={obs.get('totalPrice')} input={obs.get('inputPrice')} output={obs.get('outputPrice')}")
+    finish_reasons = extract_finish_reasons(obs)
+    if finish_reasons:
+        lines.append(f"- 结束原因: {', '.join(finish_reasons)}")
     return "\n".join(lines)
 
 

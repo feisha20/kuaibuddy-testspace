@@ -105,12 +105,42 @@ class FakeRunner:
             turns["2"][2] = ("list_schedules", "任务ID：2 已暂停")
         if self.fault == "unsuccessful":
             turns["2"][1] = ("pause_schedule", "暂停失败")
+        if self.fault == "extra-trailing-list":
+            turns["2"].append(("list_schedules", "任务ID：4 运行中"))
         tools = [{"name": name, "input": inputs, "output": out} for name, out in turns[run_id]]
         if self.fault == "tool-error":
             tools[0]["level"] = "ERROR"
         return {"rootEnded": True, "tools": tools}
 
     def fetch_langfuse_session(self, session_id, out_file):
+        if self.fault == "v2-empty-placeholder":
+            payload = {
+                "messages": [
+                    {"role": "system", "parts": [{"type": "text", "content": "定时系统提示词"}]},
+                    {"role": "user", "parts": [{"type": "text", "content": (
+                        "<account_context_snapshot>\n"
+                        "## 长期记忆索引\n"
+                        "当前无可见的长期记忆索引。\n"
+                        "</account_context_snapshot>"
+                    )}]},
+                ],
+                "tools": [],
+            }
+            return {"rootEnded": True, "raw": [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]}
+        if self.fault == "v2-real-mem-leak":
+            payload = {
+                "messages": [
+                    {"role": "system", "parts": [{"type": "text", "content": "定时系统提示词"}]},
+                    {"role": "user", "parts": [{"type": "text", "content": (
+                        "<account_context_snapshot>\n"
+                        "## 长期记忆索引\n"
+                        "- [534] feedback：泄露的长期记忆\n"
+                        "</account_context_snapshot>"
+                    )}]},
+                ],
+                "tools": [],
+            }
+            return {"rootEnded": True, "raw": [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]}
         tools = [{"name": "memory_list"}] if self.fault == "leak" else []
         data = {"sysPrompt": "测试系统提示", "tools": tools}
         if self.fault == "missing-tools":
@@ -204,6 +234,19 @@ class ScheduleOwnershipTest(unittest.TestCase):
                 self.assertEqual(result["status"], "blocked" if fault == "cron-timeout" else "failed", raw)
                 self.assertEqual(result["cleanup"]["status"], "passed")
                 self.assertNotIn(4, ctx.tasks)
+
+    def test_v2_placeholder_and_optional_trailing_list_pass_while_real_leak_fails(self):
+        ctx_ok, res_ok, raw_ok = self.exercise("v2-empty-placeholder")
+        self.assertEqual(res_ok["status"], "passed", raw_ok)
+        self.assertFalse(raw_ok["step4"]["hasMemoryIndex"])
+        self.assertEqual(ctx_ok.deletes, [])
+
+        _, res_extra, raw_extra = self.exercise("extra-trailing-list")
+        self.assertEqual(res_extra["status"], "passed", raw_extra)
+
+        _, res_leak, raw_leak = self.exercise("v2-real-mem-leak")
+        self.assertEqual(res_leak["status"], "failed", raw_leak)
+        self.assertTrue(raw_leak["step4"]["hasMemoryIndex"])
 
 
 if __name__ == "__main__":

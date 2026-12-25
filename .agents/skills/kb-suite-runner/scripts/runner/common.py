@@ -625,6 +625,60 @@ def extract_account_context_snapshots(lf_sum: dict[str, Any]) -> str:
     return "\n".join(blocks)
 
 
+_EMPTY_MEM_PLACEHOLDERS = {"", "当前无可见的长期记忆索引。", "当前无可见的长期记忆索引"}
+
+
+def _section_has_real_memory(text: str) -> bool:
+    """判定文本中的 ## 长期记忆索引 段落是否包含非空占位真实记忆条目。"""
+    if "## 长期记忆索引" not in text:
+        return False
+    for match in re.finditer(r"##\s*长期记忆索引[^\n]*\n?(.*?)(?=\n##\s|</account_context_snapshot>|\Z)", text, re.S):
+        body = match.group(1).strip()
+        if body not in _EMPTY_MEM_PLACEHOLDERS:
+            return True
+    return False
+
+
+def has_real_memory_index(lf_sum: dict[str, Any]) -> bool:
+    """检查全部 GENERATION 观测中是否注入了真实长期记忆索引（排除 #93803 定时会话空占位块）。"""
+    for o in lf_sum.get("raw", []):
+        if o.get("type") != "GENERATION":
+            continue
+        parsed = _parse_gen_input(o.get("input"))
+        if isinstance(parsed, dict):
+            sys_parts: list[str] = []
+            if isinstance(parsed.get("sysPrompt"), str) and parsed["sysPrompt"]:
+                sys_parts.append(parsed["sysPrompt"])
+            msgs = parsed.get("messages") or []
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                role = m.get("role")
+                txt = _msg_text(m)
+                if role == "system" and txt:
+                    sys_parts.append(txt)
+                elif role == "user" and "<account_context_snapshot>" in txt:
+                    for blk in re.findall(r"<account_context_snapshot>.*?</account_context_snapshot>", txt, re.S):
+                        if _section_has_real_memory(blk):
+                            return True
+            if _section_has_real_memory("\n".join(sys_parts)):
+                return True
+        elif isinstance(parsed, list):
+            for m in parsed:
+                if not isinstance(m, dict):
+                    continue
+                txt = _msg_text(m)
+                if m.get("role") == "system" and _section_has_real_memory(txt):
+                    return True
+                if m.get("role") == "user" and "<account_context_snapshot>" in txt:
+                    for blk in re.findall(r"<account_context_snapshot>.*?</account_context_snapshot>", txt, re.S):
+                        if _section_has_real_memory(blk):
+                            return True
+        elif isinstance(parsed, str) and _section_has_real_memory(parsed):
+            return True
+    return False
+
+
 def extract_records(resp_body: dict[str, Any] | None) -> list[dict[str, Any]]:
     """兼容后端分页与列表结构提取记录数组。"""
     data = (resp_body or {}).get("data")

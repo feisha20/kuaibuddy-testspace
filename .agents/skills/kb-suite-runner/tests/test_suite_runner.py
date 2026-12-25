@@ -382,6 +382,80 @@ class SuiteRunnerTest(unittest.TestCase):
         gate_errors = suite_helper.run_quality_gates(payload, "runner-output", rsr, catalog=catalog)
         self.assertEqual(gate_errors, [], f"门禁检查应全通过，实际错误：{gate_errors}")
 
+    def test_case05_external_mcp_unavailable_is_blocked_with_clean_cleanup(self) -> None:
+        blocked = evaluate_case05(
+            {
+                "startedAt": "2026-12-24 18:24:11 +08:00",
+                "durationMs": 1200,
+                "step0_ssrf": {"code": 8004},
+                "step0_urlSecret": {"code": 8004},
+                "step1_test": {"code": 8009, "draftId": None},
+                "blockedReason": "外部测试 MCP 端点不可达或超时（code=8009），SSRF/凭据 8004 拦截已通过，后续步骤未执行。",
+                "step5_cleanup": {"attempted": False},
+            }
+        )
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["cleanup"]["status"], "not_needed")
+        self.assertEqual([s["status"] for s in blocked["steps"]], ["blocked", "not_run", "not_run"])
+
+        # 未创建临时连接器时的其他失败也不应误标清理失败
+        pre_save_fail = evaluate_case05(
+            {
+                "step0_ssrf": {"code": 8004},
+                "step0_urlSecret": {"code": 8004},
+                "step1_test": {"code": 9001},
+                "error": "RuntimeError",
+                "step5_cleanup": {"attempted": False},
+            }
+        )
+        self.assertEqual(pre_save_fail["status"], "failed")
+        self.assertEqual(pre_save_fail["cleanup"]["status"], "not_needed")
+
+    def test_case01_prefix_hash_diagnostics(self) -> None:
+        base_turns = [
+            {"ok": True, "runId": f"r{i}", "lfTools": [{"name": "load_skill_through_path"}] if i == 1 else [],
+             "generations": [{"hit_rate": 59.67 if i == 3 else 98.0, "cached": 1000 * i}],
+             "model": "deepseek-v4-1-flash", "sysHash": "aaaa1111bbbb", "toolsHash": "cccc2222dddd", "snapshotHash": "eeee3333ffff"}
+            for i in range(1, 6)
+        ]
+        evicted = evaluate_case01({"turns": base_turns})
+        self.assertEqual(evicted["status"], "failed")
+        self.assertIn("均未变更", evicted["summary"])
+
+        mutated = [dict(t) for t in base_turns]
+        mutated[2]["toolsHash"] = "999988887777"
+        drifted = evaluate_case01({"turns": mutated})
+        self.assertEqual(drifted["status"], "failed")
+        self.assertIn("Turn2→Turn3(tools)", drifted["summary"])
+
+    def test_model_config_override_and_observed_model_backfill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "managed.json"
+            cfg_path.write_text(
+                json.dumps({"primaryModel": "deepseek-v4-1-flash (受管)", "fallbackModel": "kimi-k2.8-preview"}),
+                encoding="utf-8",
+            )
+            env_cfg = {"source": "Nacos (preprod)", "primaryModel": "未采集", "fallbackModel": "未采集"}
+            meta = {"modelSummary": "未采集"}
+            run_suite._apply_model_config_override(env_cfg, meta, cfg_path)
+            self.assertEqual(env_cfg["primaryModel"], "deepseek-v4-1-flash (受管)")
+            self.assertEqual(env_cfg["fallbackModel"], "kimi-k2.8-preview")
+
+            # 未传 JSON 时从 Langfuse 观测文件自动回补主模型
+            run_dir = root / "run1"
+            lf_dir = run_dir / "artifacts" / "case01" / "turn-1"
+            lf_dir.mkdir(parents=True)
+            (lf_dir / "langfuse.json").write_text(
+                json.dumps({"raw": [{"type": "GENERATION", "model": "deepseek-v4-1-flash"}]}),
+                encoding="utf-8",
+            )
+            env_cfg2 = {"source": "Nacos (preprod)", "primaryModel": "未采集"}
+            meta2 = {"modelSummary": "备 MiniMax-M3"}
+            run_suite._backfill_observed_models(run_dir, env_cfg2, meta2)
+            self.assertEqual(env_cfg2["primaryModel"], "deepseek-v4-1-flash（观测回补）")
+            self.assertIn("主 deepseek-v4-1-flash", meta2["modelSummary"])
+
 
 if __name__ == "__main__":
     unittest.main()

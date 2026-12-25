@@ -239,20 +239,30 @@ def _legacy_candidates(path: Path):
             if previous:
                 yield previous
                 previous = None
-            in_section = "知识候选" in line or "候选知识" in line
+            heading = re.sub(r"^#{1,6}\s+", "", line).strip()
+            # 仅纯知识候选章节整节扫描；复合标题（如「限制、合规与知识候选」）下仅抓显式前缀行，防误报无关条目。
+            in_section = bool(
+                re.fullmatch(
+                    r"(?:[0-9一二三四五六七八九十]+[、.．]\s*)?(?:知识候选|候选知识|知识积累候选|知识沉淀候选)",
+                    heading,
+                )
+            )
             continue
         text = re.sub(r"^[-*]\s*", "", line)
-        inline = re.match(r"^(?:知识候选|候选知识)[：:]\s*(.*)", text)
+        # 剥离 Markdown 粗体前缀（如 **知识候选**：无），确保行内标签与空值判定准确生效。
+        plain = re.sub(r"^\*{1,2}([^*]+?)\*{1,2}(?=[：:])", r"\1", text)
+        inline = re.match(r"^(?:知识候选|候选知识|知识积累候选|知识沉淀候选|候选经验(?:（[^）]*）)?)[：:]\s*(.*)", plain)
         if inline:
-            text = inline[1]
+            text = inline[1].strip()
         elif not in_section:
             continue
         if not text or CANDIDATE_FILE in text or re.match(
-            r"^(?:无候选|暂无候选|无新增|无额外候选|暂无待沉淀|暂无经复核的新增长期知识|无（|(?:无|暂无|略)[。；;]?$)", text
+            r"^(?:无候选|暂无候选|无新增|无新候选|无新沉淀|无额外候选|无强制新增|暂无待沉淀|暂无经复核的新增长期知识|无须另行新增|无需另行新增|无[（(；;。，,、]|暂无[（(；;。，,、]|(?:无|暂无|略)[。；;]?$)",
+            text,
         ):
             continue
         status = re.search(r"待验证|待确认|已采纳|不采纳", text)
-        if text.startswith(("状态：", "状态:")) and previous:
+        if plain.startswith(("状态：", "状态:")) and previous:
             previous = (previous[0], previous[1], status[0] if status else "")
         else:
             if previous:
@@ -324,6 +334,7 @@ def collect_runtime_stats(root: Path) -> dict[str, Any]:
         }
 
     buckets: dict[str, dict[str, int]] = {}
+    dir_stats: dict[str, dict[str, int]] = {}
     run_dirs_count = 0
     total_files = 0
     total_bytes = 0
@@ -333,8 +344,11 @@ def collect_runtime_stats(root: Path) -> dict[str, Any]:
         cur = Path(dirpath)
         rel = cur.relative_to(runtime_dir)
         bucket = rel.parts[0] if rel.parts else "_root"
+        sub_key = "/".join(rel.parts[:2]) if len(rel.parts) >= 2 else bucket
         if bucket not in buckets:
             buckets[bucket] = {"files": 0, "bytes": 0, "runs": 0}
+        if sub_key not in dir_stats:
+            dir_stats[sub_key] = {"files": 0, "bytes": 0}
         if any(marker in filenames for marker in ("plan.md", "result.md", "report-data.json")):
             run_dirs_count += 1
             buckets[bucket]["runs"] += 1
@@ -350,6 +364,19 @@ def collect_runtime_stats(root: Path) -> dict[str, Any]:
             total_bytes += sz
             buckets[bucket]["files"] += 1
             buckets[bucket]["bytes"] += sz
+            dir_stats[sub_key]["files"] += 1
+            dir_stats[sub_key]["bytes"] += sz
+
+    top_dirs = [
+        {
+            "path": path_key,
+            "files": info["files"],
+            "bytes": info["bytes"],
+            "mb": round(info["bytes"] / (1024 * 1024), 2),
+        }
+        for path_key, info in sorted(dir_stats.items(), key=lambda kv: (-kv[1]["bytes"], kv[0]))[:10]
+        if info["bytes"] > 0
+    ]
 
     return {
         "ok": True,
@@ -359,6 +386,7 @@ def collect_runtime_stats(root: Path) -> dict[str, Any]:
         "totalMB": round(total_bytes / (1024 * 1024), 2),
         "runDirsCount": run_dirs_count,
         "buckets": buckets,
+        "topDirs": top_dirs,
     }
 
 
@@ -420,6 +448,11 @@ def _print_human_report(payload: dict[str, Any]) -> None:
         for name, info in sorted(rs.get("buckets", {}).items()):
             mb = round(info["bytes"] / (1024 * 1024), 2)
             print(f"  - {name}: {info['files']} files, {mb} MB, {info['runs']} runs")
+        top_dirs = rs.get("topDirs") or []
+        if top_dirs:
+            print("  [top-dirs]")
+            for item in top_dirs[:5]:
+                print(f"    * {item['path']}: {item['mb']} MB ({item['files']} files)")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

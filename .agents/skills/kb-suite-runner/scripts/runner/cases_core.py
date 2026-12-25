@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,6 +16,26 @@ from .common import RunnerContext, extract_account_context_snapshots, extract_sy
 # ---------------------------------------------------------------------------
 # CASE-01：Skill 加载与多轮工具调用 Prompt 缓存命中率
 # ---------------------------------------------------------------------------
+
+
+def _case01_prefix_diag(turns: list[dict[str, Any]]) -> str:
+    """对比相邻轮次 system/tools/snapshot 哈希与模型，辅助区分前缀抖动与网关缓存驱逐。"""
+    hashed = [t for t in turns if any(t.get(k) for k in ("sysHash", "toolsHash", "snapshotHash", "model"))]
+    if len(hashed) < 2:
+        return ""
+    drifts: list[str] = []
+    for idx in range(1, len(turns)):
+        prev, cur = turns[idx - 1], turns[idx]
+        changed: list[str] = []
+        for field, label in (("sysHash", "system"), ("toolsHash", "tools"), ("snapshotHash", "snapshot"), ("model", "model")):
+            pv, cv = prev.get(field), cur.get(field)
+            if pv and cv and pv != cv:
+                changed.append(label)
+        if changed:
+            drifts.append(f"Turn{idx}→Turn{idx + 1}({','.join(changed)})")
+    if drifts:
+        return "前缀诊断：检测到变更 " + "、".join(drifts)
+    return "前缀诊断：相邻轮 system/tools/snapshot 与模型均未变更，疑似上游网关或供应商缓存驱逐"
 
 
 def evaluate_case01(raw: dict[str, Any], ctx: RunnerContext | None = None) -> dict[str, Any]:
@@ -50,6 +71,7 @@ def evaluate_case01(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     )
 
     all_turns_ok = len(turns) == 5 and all(t.get("ok") for t in turns)
+    diag = _case01_prefix_diag(turns) if (t3_hit < 95.0 or t5_hit < 95.0) else ""
     if step1_ok and step2_ok and step3_ok and all_turns_ok:
         status = "passed"
         summary = (
@@ -65,6 +87,8 @@ def evaluate_case01(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
             issues.append(f"Turn 3/5 出现冗余工具调用（{len(t3_tools)}/{len(t5_tools)}）")
         if t3_hit < 95.0 or t5_hit < 95.0:
             issues.append(f"Turn 3/5 首步命中率不足 95%（{t3_hit:.2f}%/{t5_hit:.2f}%）")
+        if diag:
+            issues.append(diag)
         if not all_turns_ok:
             issues.append("存在未完成或报错轮次")
         summary = "5 轮对话缓存/防重调校验未完全达标：" + "；".join(issues)
@@ -107,7 +131,7 @@ def evaluate_case01(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
                 "name": "第 3/5 轮：纯文本追问防重调与缓存稳定性",
                 "status": "passed" if step3_ok else "failed",
                 "expected": "0 次工具调用，跨轮首步命中率 ≥ 95%",
-                "actual": f"工具次数={len(t3_tools)}/{len(t5_tools)}，首步命中率 {t3_hit:.2f}% / {t5_hit:.2f}%",
+                "actual": f"工具次数={len(t3_tools)}/{len(t5_tools)}，首步命中率 {t3_hit:.2f}% / {t5_hit:.2f}%" + (f"（{diag}）" if diag else ""),
                 "evidence": "artifacts/case01/turn-5/langfuse.json",
             },
         ],
@@ -140,6 +164,12 @@ def run_case01(ctx: RunnerContext) -> dict[str, Any]:
             if res.get("runId")
             else {}
         )
+        sys_text, mounted_tools, _ = extract_sys_and_tools_from_obs(lf_sum)
+        snap_text = extract_account_context_snapshots(lf_sum)
+        first_model = next(
+            (str(o.get("model") or o.get("modelId") or "") for o in lf_sum.get("raw", []) if o.get("type") == "GENERATION"),
+            "",
+        )
         turns.append(
             {
                 "turn": idx,
@@ -152,6 +182,11 @@ def run_case01(ctx: RunnerContext) -> dict[str, Any]:
                 "answerPreview": (res.get("answer") or "")[:300],
                 "error": res.get("error"),
                 "sseToolCalls": res.get("sseToolCalls"),
+                "model": first_model,
+                "sysHash": hashlib.sha256(sys_text.encode("utf-8")).hexdigest()[:12] if sys_text else "",
+                "toolsCount": len(mounted_tools),
+                "toolsHash": hashlib.sha256(json.dumps(mounted_tools, ensure_ascii=False).encode("utf-8")).hexdigest()[:12] if mounted_tools else "",
+                "snapshotHash": hashlib.sha256(snap_text.encode("utf-8")).hexdigest()[:12] if snap_text else "",
                 "generations": lf_sum.get("generations", []),
                 "lfTools": [
                     {"name": t["name"], "input": str(t["input"])[:150]}

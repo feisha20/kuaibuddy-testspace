@@ -194,6 +194,24 @@ class LangfuseFetchTests(unittest.TestCase):
         self.assertEqual(len(summary["errors"]), 1)
         self.assertEqual(summary["errors"][0]["id"], "gen-2")
 
+    def test_extract_finish_reasons_nested_and_flat_metadata(self) -> None:
+        nested_list = {"type": "GENERATION", "metadata": {"attributes": {"gen_ai.response.finish_reasons": ["length"]}}}
+        nested_json = {"type": "GENERATION", "metadata": {"attributes": {"gen_ai.response.finish_reasons": '["stop"]'}}}
+        flat_key = {"type": "GENERATION", "metadata": {"gen_ai.response.finish_reasons": ["length"]}}
+        flat_str = {"type": "GENERATION", "metadata": {"finish_reason": "tool_calls"}}
+        self.assertEqual(langfuse_fetch.extract_finish_reasons(nested_list), ["length"])
+        self.assertEqual(langfuse_fetch.extract_finish_reasons(nested_json), ["stop"])
+        self.assertEqual(langfuse_fetch.extract_finish_reasons(flat_key), ["length"])
+        self.assertEqual(langfuse_fetch.extract_finish_reasons(flat_str), ["tool_calls"])
+        self.assertEqual(langfuse_fetch.extract_finish_reasons({"type": "GENERATION"}), [])
+
+        summary = langfuse_fetch.summarize_trace(
+            "tr-fr", "s-1",
+            [{"id": "g1", "type": "GENERATION", "startTime": "2026-12-24T00:00:00Z", "metadata": flat_key["metadata"]}],
+        )
+        self.assertEqual(summary["generations"][0]["finishReasons"], ["length"])
+        self.assertIn("- 结束原因: length", langfuse_fetch.format_observation(flat_key))
+
     def test_run_by_run_id_wait_root_end_and_formats(self) -> None:
         incomplete_obs = [
             {

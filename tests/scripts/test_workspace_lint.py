@@ -126,10 +126,28 @@ class WorkspaceLintTest(unittest.TestCase):
             run.mkdir(parents=True)
             (run / "result.md").write_text(
                 "## 知识候选\n- 已采纳\n- 甲\n  - 状态：不采纳\n- 乙（待确认）\n- 无新增。\n"
-                "## 其他\n- 知识候选：丙\n- 无关正文\n", encoding="utf-8",
+                "## 其他\n- 知识候选：丙\n- 无关正文\n"
+                "## 3. 限制、合规与知识候选\n- **留存测试数据**：保留附件\n- **禅道与 Git**：已关闭\n- **知识候选**：无（单次验证）。\n"
+                "## 4. 证据缺口与知识候选\n- **证据缺口**：未查网关\n- **知识候选**：k3.2-flash 32K 触顶待确认。\n"
+                "## 知识积累候选\n无；仅本次观察。\n",
+                encoding="utf-8",
             )
             summary = wl.collect_candidates(root)
-            self.assertEqual([i["preview"] for i in summary["items"]], ["乙（待确认）", "丙"])
+            self.assertEqual([i["preview"] for i in summary["items"]], ["乙（待确认）", "丙", "k3.2-flash 32K 触顶待确认。"])
+
+    def test_runtime_stats_reports_top_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            big = root / ".runtime" / "requests" / "大目录" / "r1"
+            small = root / ".runtime" / "scratch" / "小目录"
+            big.mkdir(parents=True)
+            small.mkdir(parents=True)
+            (big / "blob.bin").write_bytes(b"x" * 2048)
+            (small / "note.txt").write_bytes(b"y" * 16)
+            stats = wl.collect_runtime_stats(root)
+            self.assertEqual(stats["topDirs"][0]["path"], "requests/大目录")
+            self.assertEqual(stats["topDirs"][0]["bytes"], 2048)
+            self.assertEqual(stats["topDirs"][1]["path"], "scratch/小目录")
 
     def test_candidates_and_runtime_stats_are_strictly_readonly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

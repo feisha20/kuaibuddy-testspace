@@ -13,7 +13,18 @@ from typing import Any, Iterator
 import urllib.error
 import urllib.parse
 
-from .common import CST, RunnerContext, extract_records, extract_sse_usage_points, maintenance_blocker, now_local_str, unpack_zip_texts
+from .common import (
+    CST,
+    RunnerContext,
+    _msg_text,
+    _parse_gen_input,
+    extract_records,
+    extract_sse_usage_points,
+    has_real_memory_index,
+    maintenance_blocker,
+    now_local_str,
+    unpack_zip_texts,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -147,14 +158,26 @@ def created_schedule_id(tools: list[dict[str, Any]]) -> int:
     return ids.pop()
 
 
+def _turn_tools_match(index: int, names: list[str]) -> bool:
+    """核验定时任务各轮工具顺序；第 2 轮允许在 resume_schedule 后追加 1 次只读 list_schedules 复核。"""
+    expected = _TURN_TOOLS[index - 1]
+    if names == expected:
+        return True
+    if index == 2 and names == expected + ["list_schedules"]:
+        return True
+    return False
+
+
 def _check_schedule_tools(index, tools, task_id):
-    if [t.get("name") for t in tools] != _TURN_TOOLS[index - 1]:
+    names = [t.get("name") for t in tools]
+    if not _turn_tools_match(index, names):
         raise _ScheduleFailure("定时任务工具调用顺序或次数不符")
-    for tool in tools:
+    for pos, tool in enumerate(tools):
         name = tool["name"]
         text = _tool_result(tool)
         if name == "list_schedules":
-            if index == 2 and not any("已暂停" in line and _task_ids(line) == {task_id} for line in text.splitlines()):
+            # 第 2 轮仅对暂停后、恢复前的第 3 步列表核对“已暂停”；恢复后的可选只读复核不再要求已暂停。
+            if index == 2 and pos == 2 and not any("已暂停" in line and _task_ids(line) == {task_id} for line in text.splitlines()):
                 raise _ScheduleBlocked("列表未确认暂停")
             if index == 4 and task_id in _task_ids(text):
                 raise _ScheduleFailure("删除后工具列表仍有目标任务")
@@ -175,7 +198,7 @@ def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
 
     def verified(i):
         turn = turns[i]
-        return turn.get("ok") is True and turn.get("verified") is True and turn.get("tools") == _TURN_TOOLS[i]
+        return turn.get("ok") is True and turn.get("verified") is True and _turn_tools_match(i + 1, turn.get("tools") or [])
 
     management = owned and all(verified(i) for i in range(3))
     deletion = owned and verified(3) and not cleanup.get("fallbackAttempted")
@@ -382,14 +405,16 @@ def run_case06(ctx: RunnerContext) -> dict[str, Any]:
                 m.get("role") == "assistant" and _MARKER in str(m.get("content") or "") for m in messages
             )
             trace = ctx.fetch_langfuse_session(sched_thread, out_file=cdir / "sched_langfuse.json")
-            inputs = [o.get("input") for o in trace.get("raw", []) if o.get("type") == "GENERATION"]
+            inputs = [_parse_gen_input(o.get("input")) for o in trace.get("raw", []) if o.get("type") == "GENERATION"]
             if trace.get("rootEnded") is not True or not inputs:
                 raise _ScheduleBlocked("定时会话缺少完整观测证据。")
             mounted = set()
             for entry in inputs:
                 if not isinstance(entry, dict) or not isinstance(entry.get("tools"), list) or not (
-                    entry.get("sysPrompt") or any(m.get("role") == "system" and m.get("content")
-                                                  for m in entry.get("messages", []))
+                    entry.get("sysPrompt") or any(
+                        isinstance(m, dict) and m.get("role") == "system" and _msg_text(m)
+                        for m in entry.get("messages", [])
+                    )
                 ):
                     raise _ScheduleBlocked("缺少定时会话系统提示词或工具清单。")
                 for tool in entry["tools"]:
@@ -398,7 +423,7 @@ def run_case06(ctx: RunnerContext) -> dict[str, Any]:
                         raise _ScheduleBlocked("定时会话工具名缺失。")
                     mounted.add(name)
             step.update(
-                hasMemoryIndex="## 长期记忆索引" in str(inputs),
+                hasMemoryIndex=has_real_memory_index(trace),
                 mountedScheduleTools=sorted(n for n in mounted if "schedule" in n),
                 mountedMemoryTools=sorted(n for n in mounted if n.startswith("memory_")),
             )

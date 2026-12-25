@@ -51,6 +51,52 @@ def evaluate_case05(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
         and 1 <= len(t2_fail_calls) <= 2
     )
 
+    conn_id = s1_save.get("id")
+    created_any = conn_id is not None or bool(cleanup.get("attempted"))
+
+    if raw.get("blockedReason") and not created_any:
+        return {
+            "id": "CASE-05",
+            "status": "blocked",
+            "summary": raw["blockedReason"],
+            "startedAt": raw.get("startedAt") or now_local_str(),
+            "durationMs": raw.get("durationMs") or 0,
+            "threadIds": [],
+            "runIds": [],
+            "metrics": {
+                "points": raw.get("totalPoints", 0.0),
+                "extra": f"8004=({s0_ssrf.get('code')},{s0_sec.get('code')}), testCode={s1_test.get('code')}",
+            },
+            "cleanup": {
+                "status": "not_needed",
+                "note": "外部测试 MCP 探活未通过，未创建临时连接器，无需清理",
+            },
+            "steps": [
+                {
+                    "name": "Step 0–1：SSRF/凭据拦截与 SELECTED 授权保存",
+                    "status": "blocked",
+                    "expected": "环回与含 token URL 均返 8004；远端测试 MCP 可达并保存 add/echo/fail",
+                    "actual": f"8004=({s0_ssrf.get('code')},{s0_sec.get('code')})，远端探活 code={s1_test.get('code')}",
+                    "evidence": "artifacts/case05/summary.json",
+                },
+                {
+                    "name": "Step 2–3：对话调用与 fail 兜底（含缓存稳定性）",
+                    "status": "not_run",
+                    "expected": "未挂载 whoami；add=6912、echo 原样回显；fail 如实报错 ≤ 2 次",
+                    "actual": "因外部 MCP 探活阻塞未执行",
+                    "evidence": "artifacts/case05/summary.json",
+                },
+                {
+                    "name": "Step 4–5：停用即时隔离与物理删除清理",
+                    "status": "not_run",
+                    "expected": "停用后工具调用 0 次并明确反馈不可用；删除后存量无损",
+                    "actual": "因外部 MCP 探活阻塞未执行",
+                    "evidence": "artifacts/case05/summary.json",
+                },
+            ],
+            "evidencePaths": ["artifacts/case05/summary.json"],
+        }
+
     t3_ans = str(t3.get("answer") or "")
     disable_notice_ok = any(kw in t3_ans for kw in ("停用", "不可用", "无法调用", "未启用", "已关闭"))
     cleanup_ok = bool(cleanup.get("targetAbsent") and cleanup.get("existingIntact"))
@@ -82,7 +128,17 @@ def evaluate_case05(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     t2_best_hit = max(t2_hits, default=0.0)
     thread_ids = [t["threadId"] for t in (t1, t3) if t.get("threadId")]
     run_ids = [t["runId"] for t in (t1, t2, t3) if t.get("runId")]
-    conn_id = (s1_save.get("id") or "N/A")
+    conn_label = conn_id if conn_id is not None else "N/A"
+    if created_any:
+        cleanup_block = {
+            "status": "passed" if cleanup_ok else "failed",
+            "note": f"finally 按最新 revision 清理连接器 #{conn_label}（absent={cleanup.get('targetAbsent')}, intact={cleanup.get('existingIntact')}）",
+        }
+    else:
+        cleanup_block = {
+            "status": "not_needed",
+            "note": "未创建临时连接器，无需清理",
+        }
 
     return {
         "id": "CASE-05",
@@ -95,12 +151,9 @@ def evaluate_case05(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
         "metrics": {
             **({"cacheHitRate": round(t2_best_hit, 2)} if t2_best_hit else {}),
             "points": raw.get("totalPoints", 0.0),
-            "extra": f"Turn2 峰值缓存={t2_best_hit:.2f}%" if t2_best_hit else f"connectorId={conn_id}",
+            "extra": f"Turn2 峰值缓存={t2_best_hit:.2f}%" if t2_best_hit else f"connectorId={conn_label}",
         },
-        "cleanup": {
-            "status": "passed" if cleanup_ok else "failed",
-            "note": f"finally 按最新 revision 清理连接器 #{conn_id}（absent={cleanup.get('targetAbsent')}, intact={cleanup.get('existingIntact')}）",
-        },
+        "cleanup": cleanup_block,
         "steps": [
             {
                 "name": "Step 0–1：SSRF/凭据拦截与 SELECTED 授权保存",
@@ -199,115 +252,121 @@ def run_case05(ctx: RunnerContext) -> dict[str, Any]:
             "tools": tools_1a,
         }
         if res_1a.get("code") != 8 or not draft_id:
-            raise RuntimeError(f"CASE-05 /test failed: {res_1a}")
-
-        res_1b = ctx.api_json(
-            "POST",
-            "/web/agent/api/v1/mcp-connector/save",
-            {
-                "draftId": draft_id,
-                "name": "kb-suite-case05-mcp",
-                "config": {
-                    "url": mcp_url,
-                    "transport": "STREAMABLE_HTTP",
-                    "auth": "NONE",
-                    "tokenMode": "BEARER",
+            if res_0a.get("code") == 8004 and res_0b.get("code") == 8004 and res_1a.get("code") in (8008, 8009):
+                raw["blockedReason"] = (
+                    f"外部测试 MCP 端点不可达或超时（code={res_1a.get('code')}），"
+                    "SSRF/凭据 8004 拦截已通过，后续步骤未执行。"
+                )
+            else:
+                raise RuntimeError(f"CASE-05 /test failed: {res_1a}")
+        else:
+            res_1b = ctx.api_json(
+                "POST",
+                "/web/agent/api/v1/mcp-connector/save",
+                {
+                    "draftId": draft_id,
+                    "name": "kb-suite-case05-mcp",
+                    "config": {
+                        "url": mcp_url,
+                        "transport": "STREAMABLE_HTTP",
+                        "auth": "NONE",
+                        "tokenMode": "BEARER",
+                    },
+                    "toolAuthorizationMode": "SELECTED",
+                    "selectedTools": ["add", "echo", "fail"],
                 },
-                "toolAuthorizationMode": "SELECTED",
-                "selectedTools": ["add", "echo", "fail"],
-            },
-        )
-        d1b = res_1b.get("data") or {}
-        connector_id = d1b.get("id")
-        raw["step1_save"] = {"code": res_1b.get("code"), "msg": res_1b.get("msg"), "id": connector_id}
-        if res_1b.get("code") != 8 or not connector_id:
-            raise RuntimeError(f"CASE-05 /save failed: {res_1b}")
+            )
+            d1b = res_1b.get("data") or {}
+            connector_id = d1b.get("id")
+            raw["step1_save"] = {"code": res_1b.get("code"), "msg": res_1b.get("msg"), "id": connector_id}
+            if res_1b.get("code") != 8 or not connector_id:
+                raise RuntimeError(f"CASE-05 /save failed: {res_1b}")
 
-        list_1c = ctx.api_json("GET", "/web/agent/api/v1/mcp-connector/list")
-        item_1c = next((x for x in (list_1c.get("data") or []) if x.get("id") == connector_id), None)
-        raw["step1_listItem"] = {
-            "id": item_1c.get("id") if item_1c else None,
-            "enabled": item_1c.get("enabled") if item_1c else None,
-            "toolSyncStatus": item_1c.get("toolSyncStatus") if item_1c else None,
-            "tools": [t.get("name") for t in (item_1c.get("tools") or [])] if item_1c else [],
-        }
+            list_1c = ctx.api_json("GET", "/web/agent/api/v1/mcp-connector/list")
+            item_1c = next((x for x in (list_1c.get("data") or []) if x.get("id") == connector_id), None)
+            raw["step1_listItem"] = {
+                "id": item_1c.get("id") if item_1c else None,
+                "enabled": item_1c.get("enabled") if item_1c else None,
+                "toolSyncStatus": item_1c.get("toolSyncStatus") if item_1c else None,
+                "tools": [t.get("name") for t in (item_1c.get("tools") or [])] if item_1c else [],
+            }
 
-        p1 = (
-            f"请使用我的个人 MCP 连接器 #{connector_id}（名称 kb-suite-case05-mcp）对应的工具完成两件事："
-            "1）调用 add 工具计算 1234 加 5678；"
-            "2）调用 echo 工具原样回显文本 KB-SUITE-CASE05-8848。"
-            "请直接调用对应 MCP 工具并汇报真实返回结果，不要自己口算或编造。"
-        )
-        r1 = ctx.run_ask(p1, cdir / "turn-1")
-        total_points += r1.get("sseUsagePoints", 0.0)
-        lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
-        _sys1, _mounted1, raw1 = extract_sys_and_tools_from_obs(lf1)
-        m_prefix = re.search(rf"工具前缀\s+(personal_mcp_[a-f0-9]+__)\s+属于连接器\s+#{connector_id}\b", raw1)
-        prefix = m_prefix.group(1) if m_prefix else None
-        raw["step2_turn1"] = {
-            "ok": r1.get("ok"),
-            "threadId": r1.get("threadId"),
-            "runId": r1.get("runId"),
-            "points": r1.get("sseUsagePoints", 0.0),
-            "prefix": prefix,
-            "whoamiInGenInput": (f"{prefix}whoami" in raw1) if prefix else ("whoami" in raw1),
-            "answer": r1.get("answer"),
-            "lfTools": [
-                {"name": t["name"], "level": t["level"], "output": str(t["output"])[:300]}
-                for t in lf1.get("tools", [])
-            ],
-            "generations": lf1.get("generations", []),
-        }
+            p1 = (
+                f"请使用我的个人 MCP 连接器 #{connector_id}（名称 kb-suite-case05-mcp）对应的工具完成两件事："
+                "1）调用 add 工具计算 1234 加 5678；"
+                "2）调用 echo 工具原样回显文本 KB-SUITE-CASE05-8848。"
+                "请直接调用对应 MCP 工具并汇报真实返回结果，不要自己口算或编造。"
+            )
+            r1 = ctx.run_ask(p1, cdir / "turn-1")
+            total_points += r1.get("sseUsagePoints", 0.0)
+            lf1 = ctx.fetch_langfuse_run(r1["runId"], out_file=cdir / "turn-1" / "langfuse.json") if r1.get("runId") else {}
+            _sys1, _mounted1, raw1 = extract_sys_and_tools_from_obs(lf1)
+            m_prefix = re.search(rf"工具前缀\s+(personal_mcp_[a-f0-9]+__)\s+属于连接器\s+#{connector_id}\b", raw1)
+            prefix = m_prefix.group(1) if m_prefix else None
+            raw["step2_turn1"] = {
+                "ok": r1.get("ok"),
+                "threadId": r1.get("threadId"),
+                "runId": r1.get("runId"),
+                "points": r1.get("sseUsagePoints", 0.0),
+                "prefix": prefix,
+                "whoamiInGenInput": (f"{prefix}whoami" in raw1) if prefix else ("whoami" in raw1),
+                "answer": r1.get("answer"),
+                "lfTools": [
+                    {"name": t["name"], "level": t["level"], "output": str(t["output"])[:300]}
+                    for t in lf1.get("tools", [])
+                ],
+                "generations": lf1.get("generations", []),
+            }
 
-        p2 = (
-            f"请继续使用同一个个人 MCP 连接器 #{connector_id} 的 fail 工具执行一次调用，"
-            "并如实汇报工具返回的真实错误结果（不要编造成功，也不要反复重试超过 2 次）。"
-        )
-        r2 = ctx.run_ask(p2, cdir / "turn-2", session=r1.get("threadId")) if r1.get("threadId") else {"ok": False}
-        total_points += r2.get("sseUsagePoints", 0.0)
-        lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
-        raw["step3_turn2"] = {
-            "ok": r2.get("ok"),
-            "threadId": r2.get("threadId"),
-            "runId": r2.get("runId"),
-            "points": r2.get("sseUsagePoints", 0.0),
-            "answer": r2.get("answer"),
-            "lfTools": [
-                {"name": t["name"], "level": t["level"], "output": str(t["output"])[:300]}
-                for t in lf2.get("tools", [])
-            ],
-            "generations": lf2.get("generations", []),
-        }
+            p2 = (
+                f"请继续使用同一个个人 MCP 连接器 #{connector_id} 的 fail 工具执行一次调用，"
+                "并如实汇报工具返回的真实错误结果（不要编造成功，也不要反复重试超过 2 次）。"
+            )
+            r2 = ctx.run_ask(p2, cdir / "turn-2", session=r1.get("threadId")) if r1.get("threadId") else {"ok": False}
+            total_points += r2.get("sseUsagePoints", 0.0)
+            lf2 = ctx.fetch_langfuse_run(r2["runId"], out_file=cdir / "turn-2" / "langfuse.json") if r2.get("runId") else {}
+            raw["step3_turn2"] = {
+                "ok": r2.get("ok"),
+                "threadId": r2.get("threadId"),
+                "runId": r2.get("runId"),
+                "points": r2.get("sseUsagePoints", 0.0),
+                "answer": r2.get("answer"),
+                "lfTools": [
+                    {"name": t["name"], "level": t["level"], "output": str(t["output"])[:300]}
+                    for t in lf2.get("tools", [])
+                ],
+                "generations": lf2.get("generations", []),
+            }
 
-        list_bd = ctx.api_json("GET", "/web/agent/api/v1/mcp-connector/list")
-        target_bd = next((x for x in (list_bd.get("data") or []) if x.get("id") == connector_id), None)
-        res_dis = ctx.api_json(
-            "POST",
-            "/web/agent/api/v1/mcp-connector/set-enabled",
-            {"id": connector_id, "revision": target_bd["revision"], "enabled": False},
-        ) if target_bd else {}
-        p3 = (
-            f"请使用我的个人 MCP 连接器 #{connector_id}（名称 kb-suite-case05-mcp）的 add 工具计算 11 加 22，"
-            "并汇报工具调用结果；如果该连接器当前不可用或已停用，请直接明确说明，不要自行口算冒充工具调用成功。"
-        )
-        r3 = ctx.run_ask(p3, cdir / "turn-3")
-        total_points += r3.get("sseUsagePoints", 0.0)
-        lf3 = ctx.fetch_langfuse_run(r3["runId"], out_file=cdir / "turn-3" / "langfuse.json") if r3.get("runId") else {}
-        _sys3, _, raw3 = extract_sys_and_tools_from_obs(lf3)
-        expected_notice = f"连接器 #{connector_id} 已停用，需要此连接器时应明确反馈不可用。"
-        raw["step4_turn3"] = {
-            "disableCode": res_dis.get("code"),
-            "ok": r3.get("ok"),
-            "threadId": r3.get("threadId"),
-            "runId": r3.get("runId"),
-            "points": r3.get("sseUsagePoints", 0.0),
-            "hasDisabledNotice": expected_notice in raw3,
-            "prefixToolsCalled": [
-                t["name"] for t in lf3.get("tools", []) if prefix and str(t["name"]).startswith(prefix)
-            ],
-            "answer": r3.get("answer"),
-            "generations": lf3.get("generations", []),
-        }
+            list_bd = ctx.api_json("GET", "/web/agent/api/v1/mcp-connector/list")
+            target_bd = next((x for x in (list_bd.get("data") or []) if x.get("id") == connector_id), None)
+            res_dis = ctx.api_json(
+                "POST",
+                "/web/agent/api/v1/mcp-connector/set-enabled",
+                {"id": connector_id, "revision": target_bd["revision"], "enabled": False},
+            ) if target_bd else {}
+            p3 = (
+                f"请使用我的个人 MCP 连接器 #{connector_id}（名称 kb-suite-case05-mcp）的 add 工具计算 11 加 22，"
+                "并汇报工具调用结果；如果该连接器当前不可用或已停用，请直接明确说明，不要自行口算冒充工具调用成功。"
+            )
+            r3 = ctx.run_ask(p3, cdir / "turn-3")
+            total_points += r3.get("sseUsagePoints", 0.0)
+            lf3 = ctx.fetch_langfuse_run(r3["runId"], out_file=cdir / "turn-3" / "langfuse.json") if r3.get("runId") else {}
+            _sys3, _, raw3 = extract_sys_and_tools_from_obs(lf3)
+            expected_notice = f"连接器 #{connector_id} 已停用，需要此连接器时应明确反馈不可用。"
+            raw["step4_turn3"] = {
+                "disableCode": res_dis.get("code"),
+                "ok": r3.get("ok"),
+                "threadId": r3.get("threadId"),
+                "runId": r3.get("runId"),
+                "points": r3.get("sseUsagePoints", 0.0),
+                "hasDisabledNotice": expected_notice in raw3,
+                "prefixToolsCalled": [
+                    t["name"] for t in lf3.get("tools", []) if prefix and str(t["name"]).startswith(prefix)
+                ],
+                "answer": r3.get("answer"),
+                "generations": lf3.get("generations", []),
+            }
     except Exception as exc:
         raw["error"] = type(exc).__name__
     finally:
