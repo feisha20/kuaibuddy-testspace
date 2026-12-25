@@ -103,10 +103,11 @@ GROUP BY record_type;
 
 用途：排查受管模型目录启用后的主/备/视觉/追问模型价格、峰谷配置、分组倍率与绑定修订号。**禁止查询明文 `conn_api_key`，仅检查是否已配置。**
 
+> **表结构提醒（`2026-12-25` 核对 `base@ff4e1b89`）**：受管模型 5 张表已移除 `env` 列（`managed_model_catalog` 固定单行 `id = 1`）。查询不熟悉或老版本环境前，先用 `dbx_describe_table` 核实列名。
+
 ```sql
 -- 4a. 模型价目与连接配置概况（隐藏凭据明文）
 SELECT
-  env,
   provider,
   model_name,
   status,
@@ -127,7 +128,6 @@ SELECT
   conn_vision,
   (conn_api_key IS NOT NULL AND conn_api_key <> '') AS has_api_key
 FROM managed_model
-WHERE env = '<env>'
 ORDER BY provider ASC, model_name ASC
 LIMIT 100;
 
@@ -141,20 +141,18 @@ SELECT
   i.model_name
 FROM managed_model_group g
 LEFT JOIN managed_model_group_item i
-  ON g.env = i.env AND g.group_id = i.group_id
-WHERE g.env = '<env>'
+  ON g.group_id = i.group_id
 ORDER BY g.group_name ASC, i.sort_order ASC
 LIMIT 200;
 
--- 4c. 公司/专家分组绑定与环境目录元数据
-SELECT env, assignment_type, target_id, group_id, revision
+-- 4c. 公司/专家分组绑定与目录元数据
+SELECT assignment_type, target_id, group_id, revision
 FROM managed_model_assignment
-WHERE env = '<env>'
 LIMIT 200;
 
-SELECT env, config
+SELECT id, config
 FROM managed_model_catalog
-WHERE env = '<env>'
+WHERE id = 1
 LIMIT 10;
 ```
 

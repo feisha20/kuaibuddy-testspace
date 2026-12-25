@@ -1,18 +1,19 @@
 # KuaiBuddy 系统架构与核心机制（beta 分支）
 
-> 本文档基于 `/Users/linjt/Documents/kst-projects/kuaibuddy-projects/` 各仓库 `beta` 分支源码扫描整理，最近核对日期：`2026-11-18`（`dev1.13` 重要演进：受管模型分组路由与峰谷计费、子代理禁用已于 `2026-11-27` / `2026-11-28` 同步标注）。仅记录代码中可验证的结构、契约与机制，不替代正式产品需求。
+> 本文档基于 KuaiBuddy 各仓库 `beta` 分支源码核对整理，最近更新至 **`2026-12-24` v1.16 生产发布基线**（历史初版核对日期 `2026-11-18`；`dev1.13` 受管模型分组路由与峰谷计费、`dev1.15` 原生多模态与 `#93803` 增量快照、`dev1.16` 语音 WS / DWS / SCRM 录音分析 / 1h 音频与超限视频转码均已同步标注）。仅记录代码中可验证的结构、契约与机制，不替代正式产品需求。
 
 ## 1. 仓库与服务全景
 
-| 仓库 | 定位 | 技术栈 | 默认端口 / 部署路径 | 核对版本（`beta`） |
+| 仓库 | 定位 | 技术栈 | 默认端口 / 部署路径 | 核对版本（v1.16 `beta`） |
 |---|---|---|---|---|
-| `base` | 公共基础库（DTO/VO/Entity、枚举、`BizCode`、`ToolName`、Dubbo API） | Java 21 / Maven | 库依赖 | `6deda08` |
-| `gateway` | 统一网关（路由转发、JWT 验签、Redis 黑名单、身份头注入） | Spring Cloud Gateway | `9900` | `9972f46` |
-| `service-agent` | 核心 Agent 运行引擎（ReAct 执行、AG-UI SSE、沙箱、记忆、MCP、追踪） | Spring Boot 3.5.14 / Java 21 / AgentScope `2026.11.06-3-kst` | `9903` | `3b72b2b` |
-| `web-agent` | 业务 BFF 与管理接口（会话、消息、定时任务、文件、积分、后台管理） | Spring Boot / Java 21 | `9902` | `1dbbe01` |
-| `service-job` | 定时任务与周期结算（XXL-JOB 执行、空闲沙箱回收、执行看门狗、会话暂停） | Spring Boot / Java 21 / XXL-JOB | `9901` | `134b895` |
-| `ui-kuai-buddy` | 员工/客服工作台前端（对话、灵感、自动化、文件库、视频、记忆、Tauri 桌面） | React 18 / Vite 6 / Antd 5 / `@agentscope-ai/chat` / `@ag-ui/client` / Tauri 2 | `/work`、`/console` | `e9427a1` |
-| `ui-admin` | 公司管理后台（看板、客服账号、岗位、Skill、专家、模板、团队定时任务、订阅） | React 19 / Vite 8 / Tailwind 4 / shadcn / Redux Toolkit | `/admin` | `4c2a5ea` |
+| `base` | 公共基础库（DTO/VO/Entity、枚举、`BizCode`、`enums/agent/ToolName`、受管模型存储、Dubbo API） | Java 21 / Maven | 库依赖 | `ff4e1b89` |
+| `gateway` | 统一网关（路由转发、路径穿越防护、JWT 验签、Redis 黑名单、身份头注入） | Spring Cloud Gateway | `9900` | `6f44c272` |
+| `service-agent` | 核心 Agent 运行引擎（ReAct 执行、AG-UI SSE、沙箱、记忆/增量快照、原生多模态、MCP、SCRM 录音分析、追踪） | Spring Boot 3.5.14 / Java 21 / AgentScope `2026.12.17-1-kst` / Fabric8 K8s `7.8.0` | `9903` | `09709311` |
+| `web-agent` | 业务 BFF 与管理接口（会话、消息、实时语音 WS `/api/v1/voice/asr`、DWS 钉钉工作台、定时任务、文件、积分、后台管理） | Spring Boot / Java 21 | `9902` | `20ae034e` |
+| `service-job` | 定时任务与周期结算（XXL-JOB 执行与自动重登、空闲沙箱回收、执行看门狗、会话暂停） | Spring Boot / Java 21 / XXL-JOB | `9901` | `cdb06cde` |
+| `service-video` | 音视频媒体服务（1 小时超长音频无重编码分片转写、超规格视频转码标准化、视频合成与配音） | Spring Boot / Java 21 / FFmpeg | 内部服务 | `8ccd815d` |
+| `ui-kuai-buddy` | 员工/客服工作台前端（对话、语音输入、产物预览面板、全局字号、钉钉工作台配置、自动化、文件库、视频、记忆、Tauri 桌面） | React 18 / Vite 6 / Antd 5 / `@agentscope-ai/chat` / `@ag-ui/client` / Tauri 2 | `/work`、`/console` | `af59d06c` |
+| `ui-admin` | 公司管理后台（看板、客服账号、岗位、Skill、专家、模板、团队定时任务、订阅） | React 19 / Vite 8 / Tailwind 4 / shadcn / Redux Toolkit | `/admin` | `4c2a5ea0` |
 
 - **配置与注册中心**：后端服务统一通过 `kb-nacos:8848` 加载 `common.yaml` 与 `${spring.application.name}.yaml`。
 
@@ -53,21 +54,21 @@
 
 ## 5. 工具、Skill、沙箱与长期记忆
 
-### 5.1 工具分类与静默工具（`ToolName.java`）
+### 5.1 工具分类与静默工具（`enums/agent/ToolName.java`，`base@ff4e1b89`）
 - **核心工具域**：
   - 定时任务：`create_schedule` / `update_schedule_info` / `update_schedule_frequency` / `delete_schedule` / `pause_schedule` / `resume_schedule` / `list_schedules`
-  - 公开内容查询：`get_public_data_capabilities` / `search_public_content` / `get_public_account` / `list_public_account_posts` / `get_public_content` / `list_public_comments`
-  - 视频制作：`import_video_links` / `get_video_capabilities` / `prepare_video` / `list_attachments` / `list_video_assets` / `get_video_plan` / `analyze_video_asset`
-  - 图片与识图：`text_to_image` / `image_to_image` / `analyze_image`
+  - 公开内容查询：`get_public_data_capabilities` / `get_public_data_query` / `search_public_content` / `get_public_account` / `list_public_account_posts` / `get_public_content` / `list_public_comments`
+  - 视频制作与音视频分析：`import_video_links` / `get_video_capabilities` / `prepare_video` / `list_attachments` / `list_video_assets` / `get_video_plan` / `analyze_video_asset` / `upsert_video_script` / `get_video_canvas` / `generate_video_visual_asset` / `update_video_canvas_node` / `generate_video_shots` / `compose_video_final` / `cancel_video` / `revise_video_subtitles` / `generate_video_audio` / `get_video_audio` / `normalize_video_composition_input`（v1.16 转码超限视频）/ `extract_video_audio` / `get_video_extracted_audio`
+  - 图片与识图：`text_to_image` / `image_to_image` / `analyze_image`（`dev1.15` 起当轮图片直入主对话多模态上下文，`analyze_image` 收敛为按需载图工具，见 [K-016](knowledge.md#k-016dev115-主对话原生多模态识图机制analyze_image-收敛定位及-langfuse-无图块排查口径)）
   - 文件与产物：`save_to_library` / `save_image_to_library` / `deliver_artifact`、`read_file` / `write_file` / `edit_file` / `grep_files` / `glob_files` / `list_files`
   - 命令执行：`execute_shell_command` / `execute`（运行于 K8s 沙箱）
   - 技能：`query_skill` / `save_skill` / `load_skill_through_path` / `skill_manage` / `propose_skill`
-  - 计划与待办：`plan_enter` / `plan_write` / `plan_exit`、`todo_write`
+  - 计划、待办与澄清：`plan_enter` / `plan_write` / `plan_exit`、`todo_write`、`reset_equipped_tools`、`ask_user`
   - 记忆与会话：`memory_search` / `memory_get` / `memory_save`、`session_search` / `session_list` / `session_history`
-  - 异步与多代理：`task_output` / `task_cancel` / `task_list` / `wait_async_results`、`agent_spawn` / `agent_send` / `agent_list` / `agent_generate`、`team`（注：子代理能力已在 `dev1.13` 取消／禁用，已于 `2026-11-27` 在测试环境与预生产环境验证）
-  - 千锤与在线配置助手（MCP + 本地工具）：`dialog_process_*`、`dialog_record_query`、`dialog_query_records`、`script_diagnostic_strategy_get_latest`、`faq_robot_template_*`、`qianchui_get_mcp_token`、`qianchui_diagnosis_ready`、`qianchui_load_diagnosis_card`、`qianchui_optimized_configs_ready`、`allocation_rule_query`、`agent_info_query`、`schedule_query`、`visitor_query`、`operation_log_query`、`robot_channel_query`、`kb_query`、`huolian_rule_query`、`sop_query`、`channel_auth_query`、`role_permission_query`、`channel_shop_query`、`ping`
-- **静默工具（`SILENT_TOOL_KEYS`）**：`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping` —— **不落库、不透出 SSE**。
-- **默认禁用**：`AgentFactory` 默认将 `web_search` 加入 `deny` 列表（未提供服务凭据时禁用）。
+  - 异步与多代理：`task_output` / `task_cancel` / `task_list` / `wait_async_results`、`agent_spawn` / `agent_send` / `agent_list` / `agent_generate`、`team`（注：子代理能力已在 `dev1.13` 取消／禁用）
+  - 千锤（MCP + 本地工具）：`dialog_process_*`、`dialog_record_query`、`dialog_query_records`、`script_diagnostic_strategy_get_latest`、`faq_robot_template_*`、`qianchui_get_mcp_token`、`qianchui_diagnosis_ready`、`qianchui_load_diagnosis_card`、`qianchui_optimized_configs_ready`
+- **静默工具（`SILENT_TOOL_KEYS`）**：`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card` —— **不落库、不透出 SSE**。
+- **默认禁用与权限隔离**：`AgentFactory` 默认将 `web_search` 加入 `deny` 列表（未提供服务凭据时禁用）；`ToolkitFactory` 仅对非内部专家（`!internalAgent`）挂载 `analyze_video_asset` / `AudioAnalysisTool`。
 
 ### 5.2 Skill 作用域（`Scope.java`）
 - `0 = GLOBAL`（全局内置）
@@ -76,9 +77,14 @@
 - `3 = USER`（个人）
 - Skill 元数据存 MySQL，运行时资源通过 `CosSkillRuntimeResourceLoader` 从 COS 水合加载。
 
-### 5.3 沙箱与长期记忆
-- **K8s 沙箱**：`K8sSandboxAdapter` / `SandboxKeeper` / `SandboxRunGuard` 管理并发冷启动复用（防止同账号并发创建多个沙箱）、环境变量注入与 `service-job` 空闲回收（`EvictIdleSandboxesJob`）。
-- **长期记忆（`beta` 新增）**：仅交互式对话（`UserMemoryService.interactive(run)` 且非定时任务）挂载 `UserMemoryTool`，并在 System Prompt 末尾注入 `## 长期记忆索引`。支持公司成员级长期记忆增删改查。
+### 5.3 沙箱、长期记忆与 v1.16 专项能力
+- **K8s 沙箱**：`K8sSandboxAdapter` / `SandboxKeeper` / `SandboxRunGuard` 管理并发冷启动复用、环境变量注入、长耗时运行期 5 分钟 Redis 心跳续期（防 `#94188` 误回收，见 [K-020](knowledge.md#k-020长耗时沙箱-5-分钟-redis-心跳续期机制及-40524053-双根因排查边界)）及 `service-job` 空闲回收（`EvictIdleSandboxesJob`）。
+- **长期记忆与增量快照（`#93803`）**：仅交互式对话挂载记忆工具；`AccountContextSnapshotMiddleware` 将 `## 长期记忆索引` 与个人连接器状态以 `<account_context_snapshot>` 块注入用户消息以保护前置 Prompt Cache（定时会话输出空占位标题行，不读取真实记忆，见 [K-017](knowledge.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)）。
+- **v1.16 新增交互与开放能力**：
+  - **实时流式语音输入**：`web-agent` 提供 `/web/agent/api/v1/voice/asr` WebSocket（子协议 `kb-auth` 鉴权、单帧上限与空闲超时由 `VoiceWebSocketConfig` 配置）；
+  - **钉钉工作台（DWS）**：支持扫码授权、管理员开通申请及办公群消息/文档/智能表格联动（对应 `BizCode 8013–8019`）；
+  - **SCRM 通话录音分析**：开放 Exchange HMAC 签名异步分析接口（防重放、幂等、Prompt 注入防护）及每日跟进汇总；
+  - **1 小时音频分片转写与超限视频转码**：`service-video` 支持超 480s 长音频无重编码自动分片转写及高分辨率/高帧率视频自动转码适配。
 
 ## 6. 前端与业务功能域
 
@@ -108,16 +114,17 @@
 | `runId` | `kuaibuddy.runId` | `langfuse.metadata.run_id` |
 
 ### 7.2 业务错误码分段（`BizCode.java`）
-全量逐条映射见 [业务错误码全量映射](biz-codes.md)（最近核对：`2026-11-22`）：
+全量逐条映射见 [业务错误码全量映射](biz-codes.md)（最近核对：`2026-12-25`，`base@ff4e1b89`）：
 - `8`：操作成功（`SUCCESS`）
 - `1001–1999`：通用参数错误
 - `2001–2999`：认证、RefreshToken、订阅/席位、StaffKey、Exchange 签名
 - `3001–3999`：会话（`3001` 会话不存在）
-- `4001–4499`：Agent 运行与维护（`4051` 运维窗口、`4052/4053` 沙箱异常、`4054` 上下文超限、`4055–4057` 长期记忆）、岗位/专家/模板/Skill/灵感/视频/公开数据
+- `4001–4499`：Agent 运行与维护（`4042–4043` 澄清卡、`4051` 运维窗口、`4052/4053` 沙箱异常、`4054` 上下文超限、`4055–4056` 视频输入与分段、`4057–4059` 长期记忆、`4060` 定时超时、`4061` 分析繁忙）、岗位/专家/模板/Skill/市场导入/视频(`4301–4319`)/公开数据
 - `5001–5999`：文件上传与文件库配额
 - `6001–6999`：积分账户与余额不足（`6001`）
 - `7001–7999`：定时任务与团队定时任务
-- `8001–8999`：连接器与个人 MCP（超时 30s、工具变更等）
+- `8001–8999`：连接器、个人 MCP（`8004–8012`）与钉钉工作台 DWS（`8013–8019`）
 - `9001`：系统繁忙（`SYSTEM_ERROR`）
 - `10001–10999`：渠道机器人配置与扫码
-- `11001–11999`：广告授权
+- `11001–11999`：广告授权（`11001–11004`）
+- `12001–12999`：订阅修订号冲突（`12001`）

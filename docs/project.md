@@ -24,13 +24,15 @@
 
 | 要核实的内容 | 来源和适用范围 |
 |---|---|
-| 模块与服务依赖 | [系统架构](architecture.md)基于 2026-11-18 的 `beta` 快照，覆盖工作台、管理后台、网关、对话、调度与上下游。正式产品范围待确认 |
-| API、SSE 与错误码 | [网关与观测](architecture.md#7-可观测性与业务错误码)、[业务错误码表](biz-codes.md)。`beta` 源码 `BizCode.java`、`AguiCustomEvent.java`，成功码 `8`，错误码表核对日期 2026-11-22 |
-| 模型分组、路由、兜底与积分 | [路由与计费说明](模型分组路由与积分计费说明.md)，依据 2026-11-27 的 dev1.13 源码与测试环境实测 |
-| 被测系统版本 | 当前按[排障技能](../.agents/skills/kb-bug-analyse/SKILL.md)通过 PWTest MCP 核对目标仓库和部署版本。仓库默认分支不能证明运行版本 |
-| 缺陷与测试协作 | 禅道，[本机配置](../README.md#禅道配置)。项目、产品、冲刺 ID、测试负责人和团队待补充 |
+| 模块与服务依赖 | [系统架构](architecture.md)已更新至 `2026-12-24` v1.16 `beta` 八仓快照（含 `service-video`、语音 WS、DWS 钉钉、SCRM 录音分析、增量快照与原生多模态识图）。正式产品范围待确认 |
+| API、SSE 与错误码 | [网关与观测](architecture.md#7-可观测性与业务错误码)、[业务错误码表](biz-codes.md)。`beta@ff4e1b89` 源码 `BizCode.java`、`AguiCustomEvent.java`，成功码 `8`，错误码表核对日期 `2026-12-25` |
+| 模型分组、路由、兜底与积分 | [路由与计费说明](模型分组路由与积分计费说明.md)，依据 `dev1.13` 源码与测试实测整理，已于 `2026-12-25` 同步 v1.16 `ManagedModelStore` 去 `env` 列变更 |
+| 被测系统版本 | 当前按[排障技能](../.agents/skills/kb-bug-analyse/SKILL.md)通过 PWTest MCP（项目 `KuaiBuddy`）核对目标仓库和部署版本。仓库默认分支不能证明运行版本 |
+| 缺陷与测试协作 | 禅道，[本机配置](../README.md#禅道配置)。已确认常用归属：产品 `98`、项目 `819`（冲刺执行 ID 按迭代核查）；测试负责人和团队排班按具体任务确认 |
 
-历史代码依据保留供追溯。2026-11-18 核对的 `beta` 七仓快照为 `base@6deda08`、`gateway@9972f46`、`service-agent@3b72b2b`、`service-job@134b895`、`web-agent@1dbbe01`、`ui-kuai-buddy@e9427a1`、`ui-admin@4c2a5ea`。
+版本代码快照保留供追溯：
+- **v1.16 生产发布基线（`2026-12-24` `beta` 八仓快照）**：`base@ff4e1b89`、`gateway@6f44c272`、`service-agent@09709311`（AgentScope `2026.12.17-1-kst`）、`web-agent@20ae034e`、`service-job@cdb06cde`、`service-video@8ccd815d`、`ui-kuai-buddy@af59d06c`、`ui-admin@4c2a5ea0`。
+- **历史基线（`2026-11-18` `beta` 七仓快照）**：`base@6deda08`、`gateway@9972f46`、`service-agent@3b72b2b`、`service-job@134b895`、`web-agent@1dbbe01`、`ui-kuai-buddy@e9427a1`、`ui-admin@4c2a5ea`。
 
 ## 正式业务规则
 
@@ -38,4 +40,4 @@
 
 ## 数据与证据管理
 
-[测试数据](../tests/data/)仅保存人工构造的非敏感样例。原始记录按[工作区规范](../AGENTS.md#任务与执行)留在本机。受控归档位置、访问权限、保留期限和清理责任人待团队确认。外部回写需明确目标系统和授权。
+[测试数据](../tests/data/)仅保存人工构造的非敏感样例。原始记录按[工作区规范](../AGENTS.md#任务与执行)留在本机 `.runtime/`。宣传视频、3D 渲染工程与含大量 `node_modules` 的非测试多媒体项目应独立存放，避免混入 `.runtime/` 造成体积与文件数膨胀；超 30 天的巨型中间日志 JSON 可由工程师人工冷归档（仅保留 `result.md` 与 `report.html`），工具不自动删除历史记录。受控归档位置与团队访问权限待团队确认。外部回写需明确目标系统和授权。

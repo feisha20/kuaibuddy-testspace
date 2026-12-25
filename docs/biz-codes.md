@@ -1,6 +1,6 @@
 # KuaiBuddy 业务错误码全量映射（BizCode）
 
-> 来源：被测系统 `base` 仓 `src/main/java/cn/kst/kuaibuddy/base/enums/BizCode.java`（`beta` 分支 `6deda08`，最近核对日期：`2026-11-22`）。
+> 来源：被测系统 `base` 仓 `src/main/java/cn/kst/kuaibuddy/base/enums/BizCode.java`（`beta` v1.16 分支 `ff4e1b89`，最近核对日期：`2026-12-25`）。
 > 适用范围：网关及后端各服务统一返回的业务码 `code` 与提示文案 `msg`。
 
 ## 快速分段索引
@@ -11,14 +11,15 @@
 | `1001–1999` | 通用参数 | [通用参数（1001–1999）](#通用参数10011999) |
 | `2001–2999` | 认证、订阅、席位、Exchange 签名 | [认证与授权（2001–2999）](#认证与授权20012999) |
 | `3001–3999` | 会话 | [会话（3001–3999）](#会话30013999) |
-| `4001–4499` | Agent、岗位、专家、模板、记忆、Skill、账号、灵感/市场、视频、公开内容 | [Agent 与核心业务（4001–4499）](#agent-与核心业务40014499) |
+| `4001–4499` | Agent、岗位、专家、模板、澄清卡、记忆、Skill、账号、市场导入、视频、公开内容 | [Agent 与核心业务（4001–4499）](#agent-与核心业务40014499) |
 | `5001–5999` | 文件上传与文件库 | [文件与文件库（5001–5999）](#文件与文件库50015999) |
 | `6001–6999` | 积分账户与领取 | [积分（6001–6999）](#积分60016999) |
 | `7001–7999` | 定时任务与团队任务 | [定时任务（7001–7999）](#定时任务70017999) |
-| `8001–8999` | 连接器与 MCP | [连接器与 MCP（8001–8999）](#连接器与-mcp80018999) |
+| `8001–8999` | 连接器、个人 MCP 与钉钉工作台（DWS） | [连接器与 MCP（8001–8999）](#连接器与-mcp80018999) |
 | `9001–9999` | 系统级异常 | [系统（9001–9999）](#系统90019999) |
 | `10001–10999` | 渠道机器人与扫码 | [渠道（10001–10999）](#渠道1000110999) |
 | `11001–11999` | 广告授权 | [广告授权（11001–11999）](#广告授权1100111999) |
+| `12001–12999` | 订阅并发修订 | [订阅（12001–12999）](#订阅1200112999) |
 
 ---
 
@@ -96,8 +97,10 @@
 |---|---|---|
 | `4040` | `AGENT_MESSAGE_STATE_NOT_UPDATABLE` | 该消息不支持状态更新 |
 | `4041` | `AGENT_MESSAGE_STATE_CONFLICT` | 消息状态已被更新，请刷新后重试 |
+| `4042` | `AGENT_ASK_USER_CARD_EXPIRED` | 确认卡片已失效，请重新发送消息继续对话 |
+| `4043` | `AGENT_ASK_USER_NOT_PENDING` | 该澄清问题已处理或已失效，请刷新后查看 |
 
-### Agent 运行、沙箱、上下文与长期记忆（4050–4099）
+### Agent 运行、沙箱、上下文、视频分析与长期记忆（4050–4099）
 
 | Code | 枚举名 | 默认消息（`msg`） |
 |---|---|---|
@@ -106,9 +109,15 @@
 | `4052` | `SANDBOX_UNAVAILABLE` | 本轮处理已停止：执行环境已失效，本次修改未完成。再次要求继续时会获取可用环境，临时脚本和未保存文件不保证保留。 |
 | `4053` | `SANDBOX_CONNECTION_UNKNOWN` | 本轮处理已停止：执行环境连接异常，刚才操作是否完成暂时无法确认，远端处理也可能仍在进行。系统不会自动重跑；再次要求继续时会先检查环境和已有结果。 |
 | `4054` | `AGENT_CONTEXT_BUDGET_EXCEEDED` | 本次执行所需上下文超过模型容量，已停止执行。 |
-| `4055` | `USER_MEMORY_UNAVAILABLE` | 记忆读取或维护失败，未确认完成 |
-| `4056` | `USER_MEMORY_NOT_FOUND` | 记忆不存在或不可访问 |
-| `4057` | `USER_MEMORY_CAPACITY_EXCEEDED` | 记忆容量超限 |
+| `4055` | `AGENT_MEDIA_INPUT_TOO_LARGE` | 视频输入超过大小限制，请选择压缩、分段或调整分析范围后重试。 |
+| `4056` | `AGENT_VIDEO_ANALYSIS_PARTIAL` | 视频分段分析未全部完成，已保存结果，请查看缺失区间。 |
+| `4057` | `USER_MEMORY_UNAVAILABLE` | 记忆读取或维护失败，未确认完成 |
+| `4058` | `USER_MEMORY_NOT_FOUND` | 记忆不存在或不可访问 |
+| `4059` | `USER_MEMORY_CAPACITY_EXCEEDED` | 记忆容量超限 |
+| `4060` | `AGENT_SCHEDULED_TIMEOUT` | 定时任务执行超过时长上限，已自动停止 |
+| `4061` | `ANALYSIS_BUSY` | 分析任务已满，请稍后重试 |
+
+> 注：早期 `beta@6deda08` 中长期记忆为 `4055–4057`，v1.16（`beta@ff4e1b89`）插入 `4055–4056` 视频分析码后，长期记忆顺延至 `4057–4059`。
 
 ### Skill 与客服账号（4102–4119）
 
@@ -120,28 +129,20 @@
 | `4110` | `USER_NOT_FOUND` | 客服账号不存在 |
 | `4111` | `ACCOUNT_PROFILE_UPSTREAM_ERROR` | 账号资料服务返回异常 |
 
-### 灵感案例与 Marketplace 导入（4201–4216）
+### Marketplace 导入（4206–4216）
+
+> 注：v1.16 已下线原灵感案例与 Marketplace 专家旧导入接口，`4201–4205` 及 `4211–4215` 枚举已移除。
 
 | Code | 枚举名 | 默认消息（`msg`） |
 |---|---|---|
-| `4201` | `INSPIRATION_CASE_NOT_FOUND` | 灵感案例不存在 |
-| `4202` | `INSPIRATION_IMPORT_DISABLED` | 灵感案例导入未启用 |
-| `4203` | `INSPIRATION_IMPORT_RUNNING` | 灵感案例导入任务正在运行 |
-| `4204` | `INSPIRATION_IMPORT_JOB_NOT_FOUND` | 灵感案例导入任务不存在 |
-| `4205` | `INSPIRATION_IMPORT_REPORT_NOT_READY` | 灵感案例导入报告尚未生成 |
 | `4206` | `MARKETPLACE_SKILL_IMPORT_DISABLED` | Marketplace Skill 导入未启用 |
 | `4207` | `MARKETPLACE_SKILL_IMPORT_RUNNING` | Marketplace Skill 导入任务正在运行 |
 | `4208` | `MARKETPLACE_SKILL_IMPORT_JOB_NOT_FOUND` | Marketplace Skill 导入任务不存在 |
 | `4209` | `MARKETPLACE_SKILL_IMPORT_REPORT_NOT_READY` | Marketplace Skill 导入报告尚未生成 |
 | `4210` | `MARKETPLACE_SKILL_ACTIVATION_FAILED` | Marketplace Skill 激活失败 |
-| `4211` | `MARKETPLACE_EXPERT_IMPORT_DISABLED` | Marketplace 专家导入未启用 |
-| `4212` | `MARKETPLACE_EXPERT_IMPORT_RUNNING` | Marketplace 专家导入任务正在运行 |
-| `4213` | `MARKETPLACE_EXPERT_IMPORT_JOB_NOT_FOUND` | Marketplace 专家导入任务不存在 |
-| `4214` | `MARKETPLACE_EXPERT_IMPORT_REPORT_NOT_READY` | Marketplace 专家导入报告尚未生成 |
-| `4215` | `MARKETPLACE_EXPERT_IMPORT_SNAPSHOT_INVALID` | Marketplace 专家导入快照无效 |
 | `4216` | `MARKETPLACE_EXPERT_SKILL_UNAVAILABLE` | 专家关联技能不可用 |
 
-### 视频制作（4301–4318）
+### 视频制作与音视频分析（4301–4319）
 
 | Code | 枚举名 | 默认消息（`msg`） |
 |---|---|---|
@@ -163,6 +164,7 @@
 | `4316` | `VIDEO_IMPORT_STOPPED` | 已停止，尚未开始的素材未执行 |
 | `4317` | `VIDEO_QUALITY_UNAVAILABLE` | 无法取得更高画质，未收取升级导入费 |
 | `4318` | `VIDEO_TIMELINE_INVALID` | 视频帧时间戳倒退，需要标准化时间轴 |
+| `4319` | `VIDEO_WORK_BUSY` | 视频执行额度暂满，请稍后重试 |
 
 ### 公开内容查询（4401–4410）
 
@@ -225,6 +227,13 @@
 | `8010` | `MCP_TOOL_CHANGED` | 工具定义已变化，请重新测试并保存授权 |
 | `8011` | `MCP_DISABLED` | 连接器已停用，后续调用已拦截 |
 | `8012` | `MCP_TOOL_UPDATED` | 工具已更新，本次执行暂不可用；下一次执行将重新获取，无需重新授权 |
+| `8013` | `DWS_NOT_CONFIGURED` | 钉钉工作台连接器尚未启用或密钥未配置 |
+| `8014` | `DWS_SCAN_CREATE_FAILED` | 发起钉钉工作台扫码授权失败，请稍后重试 |
+| `8015` | `DWS_SCAN_SESSION_NOT_FOUND` | 扫码会话不存在或已过期，请重新生成二维码 |
+| `8016` | `DWS_OAUTH_UPSTREAM_ERROR` | 钉钉工作台授权服务异常，请稍后重试 |
+| `8017` | `DWS_APPLY_TICKET_EXPIRED` | 开通申请已过期或已提交，请重新扫码后再试 |
+| `8018` | `DWS_APPLY_ADMIN_INVALID` | 所选钉钉管理员不在可申请列表中 |
+| `8019` | `DWS_APPLY_FAILED` | 向钉钉管理员提交开通申请失败，请稍后重试 |
 
 ## 系统（9001–9999）
 
@@ -249,3 +258,10 @@
 | `11001` | `AD_CHANNEL_INVALID` | 不支持的广告渠道 |
 | `11002` | `AD_AUTH_UPSTREAM_UNAVAILABLE` | 广告授权服务暂时不可用，请稍后重试 |
 | `11003` | `AD_AUTH_UPSTREAM_ERROR` | 广告授权接口返回异常 |
+| `11004` | `AD_REVOKE_UNSUPPORTED` | 该广告渠道暂不支持取消授权 |
+
+## 订阅（12001–12999）
+
+| Code | 枚举名 | 默认消息（`msg`） |
+|---|---|---|
+| `12001` | `SUBSCRIPTION_REVISION_CONFLICT` | 订阅已被修改，请刷新后重新确认 |

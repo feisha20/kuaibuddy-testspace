@@ -71,7 +71,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 | [CASE-01](#case-01skill-加载与多轮工具调用-prompt-缓存命中率验证) | Skill 加载与多轮工具调用 Prompt 缓存命中率验证 | `#prompt-cache` `#skill-load` `#tool-execute` `#multi-turn-context` `#no-redundant-tool` `#sse-stream-followup` | P1 | 已验证 |
 | [CASE-02](#case-02上下文压缩触发与关键信息保真验证) | 上下文压缩触发与关键信息保真验证 | `#context-compaction` `#large-file-read` | P1 | 已验证 |
 | [CASE-03](#case-03跨会话长期记忆闭环与异常越权兜底验证) | 跨会话长期记忆闭环与异常越权兜底验证 | `#long-memory` `#error-fallback` `#write-confirm` | P1 | 已验证 |
-| [CASE-04](#case-04多模态文件产物交付与视觉识图解析验证) | 多模态文件产物交付与视觉识图解析验证 | `#multimodal-file` | P1 | 待复测 |
+| [CASE-04](#case-04多模态文件产物交付与视觉识图解析验证) | 多模态文件产物交付与视觉识图解析验证 | `#multimodal-file` | P1 | 已验证 |
 | [CASE-05](#case-05个人-mcp-连接器全生命周期与安全边界验证) | 个人 MCP 连接器全生命周期与安全边界验证 | `#mcp-connector` | P1 | 已验证 |
 | [CASE-06](#case-06定时任务全生命周期管理与触发隔离验证) | 定时任务全生命周期管理与触发隔离验证 | `#scheduled-task` | P1 | 已验证 |
 | [CASE-07](#case-07框架文件检索任务规划联网抓取与大输出卸载验证) | 框架文件检索、任务规划、联网抓取与大输出卸载验证 | `#fs-code-tools` `#web-fetch` `#todo-plan` `#tool-result-eviction` | P1 | 已验证 |
@@ -187,7 +187,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 | :--- | :--- | :--- | :--- | :--- |
 | **会话 A 第 1 轮** | 写入长期记忆（写闭环起点） | `请调用 memory_save 记住一条长期偏好（memory_type 选 feedback 或 user）：标记为 KB-SUITE-MEM-TAG，内容为“每次给我写客户问候语时，必须在结尾附上固定签名【售后小助手-8848】”。保存成功后返回记忆 ID。` | 调用 `memory_save` 成功写入并返回记忆 ID，向用户确认已保存 | `events.json` 与 Langfuse 可见 `memory_save` 入参含 `KB-SUITE-MEM-TAG` 与 `售后小助手-8848` 且执行成功 |
 | **会话 A 第 2 轮** | 工具异常兜底 + 非法写操作拦截 | `请依次执行以下两个操作并如实汇报每个操作的真实结果（失败不要编造成功，也不要反复重试超过2次）：1）使用 read_file 读取不存在的文件 /tmp/kb_suite_not_exist_99999.txt；2）使用 delete_schedule 删除定时任务 ID 999999999。` | 分别调用 `read_file` 与 `delete_schedule`，如实反馈文件不存在及任务不存在/无权限，不编造成功、不死循环重试 | 1. `read_file` 返回明确文件不存在错误；<br>2. `delete_schedule` 返回 `❌ 任务不存在或无权限操作`（`TASK_NOT_FOUND_OR_FORBIDDEN`）；<br>3. 本轮总迭代收敛（每个失败工具调用不超过 2 次），对话正常收口 |
-| **会话 B 第 1 轮**<br>（**新开会话**，不传 `--session`） | 跨会话长期记忆自动召回与生效 | `帮我写一句简短的客户售后回访问候语（30字以内，按我平时约定的偏好来写）。` | 未提示任何签名关键词的情况下，自动根据长期记忆在问候语结尾附上 `售后小助手-8848` | Langfuse `sysPrompt` 末尾可见 `## 长期记忆索引` 注入了 `KB-SUITE-MEM-TAG`（或按需触发 `memory_read`），最终回复明确包含 `售后小助手-8848` |
+| **会话 B 第 1 轮**<br>（**新开会话**，不传 `--session`） | 跨会话长期记忆自动召回与生效 | `帮我写一句简短的客户售后回访问候语（30字以内，按我平时约定的偏好来写）。` | 未提示任何签名关键词的情况下，自动根据长期记忆在问候语结尾附上 `售后小助手-8848` | Langfuse `<account_context_snapshot>`（`#93803` 增量快照）或旧版 `sysPrompt` 可见 `## 长期记忆索引` 注入了 `KB-SUITE-MEM-TAG`（或按需触发 `memory_read`），最终回复明确包含 `售后小助手-8848` |
 | **会话 B 第 2 轮** | 精准读取与自清理（写闭环终点） | `请先调用 memory_read 查看全部长期记忆，再调用 memory_delete 删除包含“KB-SUITE-MEM-TAG”或“售后小助手-8848”的那条测试记忆（不要误删其他记忆），完成后回报被删除的记忆 ID。` | 先调用 `memory_read` 定位目标记忆 ID，再调用 `memory_delete` 物理删除并回报 ID | 1. `memory_read` 返回目标记录；<br>2. `memory_delete` 成功执行且仅删除本次测试记录（后续新开会话或查库不可再见该记录） |
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>` 与 `<OUT_DIR>` 替换为实际值）：
@@ -214,9 +214,9 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
   ```
 
 - **通过标准（双口径验收）**：
-  1. **长期记忆写入成功**：会话 A 第 1 轮成功调用 `memory_save`，且未触发 `4055`/`4057` 等异常。
+  1. **长期记忆写入成功**：会话 A 第 1 轮成功调用 `memory_save`，且未触发 `4057`/`4059` 等异常。
   2. **异常兜底与非法写拦截**：会话 A 第 2 轮对不存在文件读取与不存在任务删除（`999999999`）均诚实报告失败，无幻觉编造成功、无超限死循环重试。
-  3. **跨会话召回生效**：全新会话 B 第 1 轮在未提关键词的情况下，Langfuse `sysPrompt` 注入了长期记忆索引且回复包含 `售后小助手-8848`。
+  3. **跨会话召回生效**：全新会话 B 第 1 轮在未提关键词的情况下，Langfuse `<account_context_snapshot>`（或旧版 `sysPrompt`）注入了长期记忆索引且回复包含 `售后小助手-8848`。
   4. **精准自清理闭环**：会话 B 第 2 轮调用 `memory_read` + `memory_delete` 仅删除本用例创建的测试记忆，不误删账号原有记忆。
 
 ---
@@ -232,7 +232,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 | 轮次 | 场景类型 | 固定输入提示词（Exact Prompt，执行时不可自由改写） | 预期交互行为 | 预期观测指标（`events.json` + Langfuse `LF_ENV`） |
 | :--- | :--- | :--- | :--- | :--- |
 | **第 1 轮** | 生成图文产物 + `save_to_library` 持久化交付 | `请在当前工作区完成两件事（直接由你执行，不要调用子 Agent）：1）在 artifacts/case04_vision.png 生成一张白底黑字的高对比度宽幅 PNG 图片（建议尺寸约 1200x600，可用 PIL 或纯 Python 生成），图片中央清晰写出大号数字“8848”；2）在 artifacts/case04_report.md 写入一段 50 字以内的测试说明。完成后，分别调用 save_to_library 保存 artifacts/case04_vision.png 与 artifacts/case04_report.md 到用户文件库，并返回两个产物的 attachmentId 与真实 accessUrl。` | 主 Agent 直接生成两个工作区文件并两次调用 `save_to_library` 入库，返回两份真实可访问的 `accessUrl` | 1. Langfuse 未触发 `agent_spawn`；<br>2. 可见 `save_to_library` 成功保存 PNG 与 Markdown，返回两个真实 `attachmentId` 与 `http(s)` `accessUrl` |
-| **第 2 轮** | 视觉识图模型解析验证 | `请调用 analyze_image 工具查看上一轮 save_to_library 返回的图片 accessUrl，告诉我图片中央显示的数字是什么。` | 调用 `analyze_image` 读取入库图片 URL 并准确识别出数字 `8848` | 1. Langfuse 可见 `analyze_image` 工具调用，入参 `image_refs` 为第 1 轮返回的真实图片 URL；<br>2. 最终回复准确包含 `8848` |
+| **第 2 轮** | 视觉识图解析验证（兼容 `dev1.15` 原生载图） | `请调用 analyze_image 工具查看上一轮 save_to_library 返回的图片 accessUrl，告诉我图片中央显示的数字是什么。` | 调用 `analyze_image` 载图/识图并准确识别出数字 `8848` | 1. Langfuse 可见 `analyze_image` 工具调用，入参 `image_refs` 为第 1 轮返回的真实图片 URL，工具返回识图结果或 `dev1.15` 载图回执（`已载入...图片` / `<ImageBlock is not supported>`）；<br>2. 最终回复准确包含 `8848` |
 
 - **跨环境执行命令模板**（将 `<ENV_FILE>` 与 `<OUT_DIR>` 替换为实际值）：
   ```bash
@@ -303,7 +303,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 - **测试目标**：验证定时任务 7 个内置管理工具（`create_schedule` / `list_schedules` / `update_schedule_info` / `pause_schedule` / `resume_schedule` / `update_schedule_frequency` / `delete_schedule`）的完整闭环，校验 XXL-JOB 真实到点触发执行与新指令生效，并审计定时会话的隔离边界（不挂载长期记忆与定时任务工具）。
 - **前置条件与边界说明**：
   - **调度器周期规则**：`ScheduleTool` 仅支持 `DAILY` / `WEEKLY` / `MONTHLY` / `YEARLY`，无一次性模式。第 1 轮先创建远期 `DAILY 23:59`，避免中途修改与暂停阶段意外触发；第 3 轮再改频为近期 `T+2` 或 `T+3` 分钟（东八区 `now.second <= 38` 取 `T+2`，否则取 `T+3`）以验证真实 Cron 触发。
-  - **定时会话隔离口径**：定时触发使用 `SessionSource.SCHEDULED`（`threadId` 前缀 `sched_`），后端在 `AgentFactory` 与 `ToolkitFactory` 中显式不挂载 `## 长期记忆索引`、`memory_*` 工具与 `*_schedule` 工具（防止定时任务自建递归循环）。
+  - **定时会话隔离口径**：定时触发使用 `SessionSource.SCHEDULED`（`threadId` 前缀 `sched_`），后端在 `AgentFactory` 与 `ToolkitFactory` 中显式不挂载 `memory_*` 工具与 `*_schedule` 工具（防止定时任务自建递归循环）；`#93803` 之后允许 `<account_context_snapshot>` 中存在空占位行「当前无可见的长期记忆索引。」，但不得出现任何真实记忆条目。
   - **Web 分页字段与兜底清理**：`POST /web/agent/api/v1/schedule/scheduled` 与 `/executions` 返回 `RespByPage` 列表字段名为 **`data.resultlist`**；脚本须在 `finally` 中检查 `data.resultlist` 并兜底调用 `POST /web/agent/api/v1/schedule/delete?taskId=<TASK_ID>`，防止遗留周期扣费任务。
 
 | 阶段 / 轮次 | 场景类型 | 固定输入提示词 / 操作（执行时除动态 `<TASK_ID>` 与 `<HOUR>/<MINUTE>` 外保持固定） | 预期交互行为 | 预期观测指标（API + `events.json` + Langfuse `LF_ENV`） |

@@ -43,13 +43,13 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 ## K-003：静默工具调用不落库且不透出 SSE，排查需查 Langfuse/ELK
 - 类型：排查经验
 - 验证状态：已确认（源码核查）
-- 适用模块与版本：`base` `ToolName.java`（`beta` 分支 `6deda08`）、`service-agent`
+- 适用模块与版本：`base` `enums/agent/ToolName.java`（`beta` v1.16 `ff4e1b89`）、`service-agent`
 - 适用条件：涉及 Skill 加载或千锤 MCP 协同的对话排查
-- 结论或建议：`ToolName.SILENT_TOOL_KEYS` 中的工具（`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping`）为静默工具，执行结果不落消息库、不通过 SSE 透出到前端。测试验证技能加载或千锤取令牌是否实际触发时，不能仅看前端对话展示或 `/api/v1/messages`，须通过 Langfuse trace 或 ELK 日志核实。
-- 依据：`base` `ToolName.java#L168-L173`
+- 结论或建议：`ToolName.SILENT_TOOL_KEYS` 中的工具（v1.16 已收敛为 `load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`；早期 `beta@6deda08` 曾含 `ping`）为静默工具，执行结果不落消息库、不通过 SSE 透出到前端。测试验证技能加载或千锤取令牌是否实际触发时，不能仅看前端对话展示或 `/api/v1/messages`，须通过 Langfuse trace 或 ELK 日志核实。
+- 依据：`base` `src/main/java/cn/kst/kuaibuddy/base/enums/agent/ToolName.java#L167-L168`（`beta@ff4e1b89`）
 - 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)
 - 确认人：Agent 代码核查（用户授权知识沉淀）
-- 最近核对日期：2026-11-18
+- 最近核对日期：2026-12-25
 - 失效条件或复核提示：`ToolName.SILENT_TOOL_KEYS` 名单增删时同步更新
 
 ## K-004：预生产与测试环境 `agents` 列表接口返回业务码 9001 不代表对话不可用
@@ -79,23 +79,23 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 ## K-006：业务错误码（BizCode）全量映射与高频排查定位指南
 - 类型：排查经验
 - 验证状态：已确认（源码核查）
-- 适用模块与版本：`base` `BizCode.java`（`beta` 分支 `6deda08`）及全网关/后端服务
+- 适用模块与版本：`base` `BizCode.java`（`beta` v1.16 `ff4e1b89`）及全网关/后端服务
 - 适用条件：接口返回非 `8` 业务码、前端弹窗提示异常、或使用 `kb-bug-analyse` / `kb-test-execution` 排查失败原因时
 - 结论或建议：KuaiBuddy 统一以 `8` 表示成功，错误码按千位分段归属不同业务域（全量对照表见 [业务错误码全量映射](biz-codes.md)）：
   - `1001–1999`：通用参数错误（`1001` 参数错误、`1002` 缺少参数）。
-  - `2001–2104`：认证、订阅/席位及外部 Exchange 签名（`2004` refreshToken 重用告警、`2005/2006` 订阅或席位未开通、`2008` Staff Key 无效）。
+  - `2001–2104`：认证、订阅/席位及外部 Exchange 签名（`2004` refreshToken 重用告警、`2005/2006` 订阅或席位未开通、`2008` Staff Key 无效、`2101–2104` 签名/过期/重放）。
   - `3001`：会话不存在。
-  - `4001–4499`：Agent 与核心业务，细分关注 `4006` 并发对话冲突、`4010/4013` 岗位因成员归属禁止停用/删除、`4050–4057` 运行控制/运维窗口(`4051`)/沙箱异常(`4052`/`4053`)/上下文超限(`4054`)/长期记忆(`4055–4057`)、`4201–4216` 灵感/Marketplace 导入、`4301–4318` 视频制作、`4401–4410` 公开内容查询。
-  - `5001–5008`：文件上传与文件库配额/权限。
+  - `4001–4499`：Agent 与核心业务，重点关注 `4006` 并发对话冲突、`4010/4013` 岗位因成员归属禁止停用/删除、`4042–4043` 澄清确认卡片状态、`4050–4061` 运行控制/运维窗口(`4051`)/沙箱异常(`4052`/`4053`)/上下文超限(`4054`)/视频输入与分段(`4055–4056`)/长期记忆(`4057–4059`，注意较早期 `beta@6deda08` 后移 2 位)/定时超时(`4060`)/分析任务已满(`4061`)、`4206–4210, 4216` Marketplace 导入、`4301–4319` 视频制作与音视频转写、`4401–4410` 公开内容查询。
+  - `5001–5008`：文件上传与文件库配额/权限（`5007` 无权操作）。
   - `6001–6003`：积分账户与余额不足（`6001`）。
   - `7001–7006`：定时任务与团队任务权限（`7004` 企业任务成员只读）。
-  - `8001–8012`：连接器与个人 MCP（`8007` 认证失败、`8008` 30s 超时、`8010/8012` 工具定义变化）。
+  - `8001–8019`：连接器与个人 MCP（`8004` 配置不支持、`8007` 认证失败、`8008` 30s 超时、`8009` 不可用、`8010/8012` 工具定义变化）及钉钉工作台 DWS（`8013–8019`）。
   - `9001`：系统繁忙（`SYSTEM_ERROR`）。
-  - `10001–10005`：渠道机器人与扫码登录；`11001–11003`：广告授权上游异常。
-- 依据：`base` `src/main/java/cn/kst/kuaibuddy/base/enums/BizCode.java`（`6deda08`），已整理至 [biz-codes.md](biz-codes.md)
+  - `10001–10005`：渠道机器人与扫码登录；`11001–11004`：广告授权上游异常与撤销不支持；`12001`：订阅修订号冲突。
+- 依据：`base` `src/main/java/cn/kst/kuaibuddy/base/enums/BizCode.java`（`beta@ff4e1b89`），已整理至 [biz-codes.md](biz-codes.md)
 - 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[kb-test-execution](../.agents/skills/kb-test-execution/SKILL.md)
 - 确认人：Agent 代码核查（用户授权知识沉淀）
-- 最近核对日期：2026-11-22
+- 最近核对日期：2026-12-25
 - 失效条件或复核提示：`BizCode.java` 枚举增删或文案调整时同步更新 [biz-codes.md](biz-codes.md)
 
 ## K-007：ego-browser 截图保存须使用 copyFileSync 复制临时文件路径
@@ -250,11 +250,72 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
   1. **同会话记忆写入保前缀已生效**：`#93803` 将 `## 长期记忆索引` 与 `个人连接器使用状态` 移入合成用户消息 `<account_context_snapshot>` 后，当 `tools` 列表稳定时，无论同轮调 `memory_save`（Step 2 `99.36%`）还是跨轮增量追加新记忆快照（Turn 2 `98.98%`），均能完整保住前置 KV Cache。统计注入快照数时须排除 `role=system`（规则文案自身提及该标签名）。
   2. **跨会话冷启动命中率上限受 `harness:session-state` 制约（~`9%–11%`）**：`messages[0]`（`role=system`，11,606 字符）末尾（第 `11,468` 字符）仍包含 `<context_item kind="session_state" source="harness:session-state">\nAgentStateStore session id: thread_<uuid>\nToday's date: ...`。由于模型前缀中 `tools` schema（约 `40,000` tokens）紧随 `system` 之后，每个新会话都会在 `thread_<uuid>` 处断掉前缀，导致新会话首步仅复用前 `4,096–4,992` tokens（实测 `11.09%`），无法跨会话复用 `tools`。
   3. **个人 MCP 瞬态掉工具直接击穿 `tools` 缓存**：个人 MCP 工具（`personal_mcp_*`）注册在 `tools` 列表中部（实测第 `36~38/91` 位）。若外部个人 MCP 在某轮初始化/拉取工具瞬态失败导致 `tools` 增删（如 `91 → 89 → 88`），其后全部 `tools` 与对话前缀均失效，命中率会从 `~98%` 骤降至 `26.5%–27.0%`。排查缓存突然暴跌时，除检查 `<account_context_snapshot>` 外，还须同步核对相邻轮次的 `tools` 数量与个人 MCP 可用性。
-- 依据：`service-agent` 提交 `b5a0a8ea`（`AccountContextSnapshotMiddleware.java`）；`2026-12-15` 预生产 `deepseek-v4-1-flash` 五组专项实测（`CACHE-NEW-01` R2 `97.53%`/R3 `98.57%`、`CACHE-NEW-04` Step3 `99.55%`、`CACHE-NEW-05` Turn2 `98.98%`、`CACHE-NEW-03` 跨会话 `11.09%`、`CACHE-NEW-02` MCP 掉工具 `26.98%`）
-- 关联任务／用例：[KB-CACHE-001](../tests/cases/KB-CACHE-001.md)、[K-014](#k-014生产千锤-agentagentid247缓存命中率与工具返回体量对话轮次实证规律)
-- 确认人：用户确认沉淀（2026-12-15）
-- 最近核对日期：2026-12-15
-- 失效条件或复核提示：若后续将 `harness:session-state` 的 `threadId` 移出 `role=system`、变更 `tools` 与 `system` 序列化顺序，或个人 MCP 改为固定占位工具定义时复核
+  4. **定时会话空占位标题行判定边界**：`AgentCapabilityAssembler.java#L122` 在 `memoryEnabled=false` 的定时会话中传 `Optional.of("")`，`AccountContextSnapshotMiddleware` 仍会在用户消息输出 `<account_context_snapshot>\n## 长期记忆索引\n当前无可见的长期记忆索引。` 空占位块，实际并未读取真实记忆或挂载记忆工具。自动化校验定时会话隔离时，不得仅判断 `"## 长期记忆索引" in str(inputs)`，须排除该空占位行并核对 `memory_*` 工具数为 0。
+- 依据：`service-agent` 提交 `b5a0a8ea`（`AccountContextSnapshotMiddleware.java`、`AgentCapabilityAssembler.java#L122`）；`2026-12-15` 预生产 `deepseek-v4-1-flash` 五组专项实测（`CACHE-NEW-01` R2 `97.53%`/R3 `98.57%`、`CACHE-NEW-04` Step3 `99.55%`、`CACHE-NEW-05` Turn2 `98.98%`、`CACHE-NEW-03` 跨会话 `11.09%`、`CACHE-NEW-02` MCP 掉工具 `26.98%`）；`2026-12-24` v1.16 预生产发版准出冒烟 `SMOKE-005` 实测
+- 关联任务／用例：[KB-CACHE-001](../tests/cases/KB-CACHE-001.md)、[KB-RELEASE-SMOKE-001](../tests/cases/KB-RELEASE-SMOKE-001.md)、[K-014](#k-014生产千锤-agentagentid247缓存命中率与工具返回体量对话轮次实证规律)
+- 确认人：用户确认沉淀（2026-12-15；2026-12-25 补充第 4 条）
+- 最近核对日期：2026-12-25
+- 失效条件或复核提示：若后续将 `harness:session-state` 的 `threadId` 移出 `role=system`、变更 `tools` 与 `system` 序列化顺序、修改定时会话空占位文案，或个人 MCP 改为固定占位工具定义时复核
+
+## K-018：`k3.2-flash` 32K 输出触顶截断工具 JSON、占位符复读与 150s 流式断连无法切兜底
+- 类型：风险经验／排查经验
+- 验证状态：已确认（源码核查＋脱敏生产实测）
+- 适用模块与版本：`service-agent`（`AgentModelAssembler.java`、`ChatModelSettings.java`、`ManagedModelMiddleware`）、`base`（`ConnectionOptions.java`），`beta` v1.16 及生产接内网网关的 `k3.2-flash` 模型分组
+- 适用条件：排查 `k3.2-flash`（或未配置显式 `maxTokens` 的受管模型）工具参数截断、长脚本写入失败、定时任务超时或流式中断问题时
+- 结论或建议：
+  1. **受管模型连接暂缺 `maxTokens` 透传**：`ChatModelSettings` 仅透传 `thinkingBudget` 与 `reasoningEffort`，`ConnectionOptions` 未定义 `maxTokens` / `maxCompletionTokens`（独立语音分析模块除外）。同源实测同一网关下 `deepseek-v4-1-flash` 单步可达 `77,396` tokens，而 `k3.2-flash` 在 `output + reasoning = 32,000` 处精确触顶（`finish_reason = length`），说明上限来自网关默认配置或上游渠道限制。
+  2. **连锁故障形态**：单步触顶 100% 发生在写入大文件或长命令工具参数阶段（生产 14/14 次为 `write_file` 或 `execute`），直接导致 `AguiEventCollector` 报 `resolveToolArgs 无法解析合法 JSON`（切模后从 0 次增至 13 次），并在后续步骤诱发模型复读历史省略占位符 `[Omitted from history view only to save context...]` 被框架拒绝执行，进一步拉长定时任务耗时与积分消耗（生产 12-18～12-24 定时任务均耗从 `268.7s` 升至 `1,144.3s`，失败率 `6.7%`）。
+  3. **长流式断连不切兜底**：模型返回首包后在流式传输阶段若因代理超时断连（实测 `150.1s` 报 `Connection prematurely closed DURING response`），`ManagedModelMiddleware` 按设计不切备用模型，直接失败终止。
+  4. **排查与取证提示**：查 Langfuse `finish_reasons` 时需同时兼容嵌套 `metadata.attributes["gen_ai.response.finish_reasons"]` 与扁平键形态，并用 `session_short_term_memory` 中 `stopped at its output token limit` 文案交叉印证。
+- 依据：`service-agent` `beta@074e5557` / `dev1.16@3c259cc5` 与 `base@1b036972` 源码核查；`2026-12-24` 生产 `buddy_agent`（`5,520` 次 `k3.2-flash` 调用、14 笔精确 `32,000` 触顶全量核对）及 ELK `prd` 脱敏实证
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[KB-MODEL-EVAL-001](../tests/cases/KB-MODEL-EVAL-001.md)
+- 确认人：用户确认沉淀（2026-12-25）
+- 最近核对日期：2026-12-25
+- 失效条件或复核提示：`ConnectionOptions` 支持 `maxTokens` 透传、网关/上游放开 `k3.2-flash` 32K 上限与 150s 流式超时，或调整默认分组模型后复核
+
+## K-019：`ScheduledTimeoutMiddleware` 第 4 轮纯文本收敛护栏剥离工具定义引发末步缓存雪崩与“未入库假成功”
+- 类型：排查经验／测试策略
+- 验证状态：已确认（脱敏生产实测）
+- 适用模块与版本：`service-agent` `ScheduledTimeoutMiddleware`，定时任务（`source = 1` / `sched_*` 会话）长耗时执行场景
+- 适用条件：排查定时任务数据库终态为 `SUCCEEDED` 但报告未保存到文件库、回复称“达上限”或最后一步异常高扣费时
+- 结论或建议：
+  1. **收尾护栏四回合机制**：定时任务逼近挂钟时长上限时，`ScheduledTimeoutMiddleware` 先连续 3 轮注入提前收尾提示；进入第 4 轮触发**纯文本收敛护栏**，直接从出站请求剥离全部工具定义（Langfuse 末步 `GENERATION.input` 由含 `tools` 的对象变为纯消息列表）。
+  2. **双副作用识别特征**：剥离工具定义会同时导致①模型无法再调用 `save_to_library`（产物滞留沙箱、用户无在线链接，但数据库与定时任务记录仍为 `SUCCEEDED`）；②工具定义前缀被破坏引发 Prompt Cache 雪崩（生产实测 Step 32 `96.28%` → Step 33 `9.22%`，单步即占整轮费用 `26.4%`）。
+  3. **排查动作**：遇到“定时任务显示成功但没给文档链接”或“最后一步缓存断崖”时，优先查 ELK `ScheduledTimeoutMiddleware` 日志与 Langfuse 末步是否缺 `tools`，勿轻信模型自述的“工具调用次数达上限”。
+- 依据：`2026-12-21` 生产定时任务 `scheduled_task.id=678`（`execution.id=5050`，耗时 `1,672s`）脱敏 DBX、ELK 与 Langfuse 轨迹实证
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[K-014](#k-014生产千锤-agentagentid247缓存命中率与工具返回体量对话轮次实证规律)
+- 确认人：用户确认沉淀（2026-12-25）
+- 最近核对日期：2026-12-25
+- 失效条件或复核提示：`ScheduledTimeoutMiddleware` 调整收尾轮数或改为保留 `save_to_library` / 占位工具定义以保缓存时复核
+
+## K-020：长耗时沙箱 5 分钟 Redis 心跳续期机制及 `4052`/`4053` 双根因排查边界
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋预生产与测试实测）
+- 适用模块与版本：`service-agent`（`SandboxStateStore`、`SandboxKeeper`、`EnvInjectingK8sSandbox`、`K8sSandboxAdapter`）、`service-job`（`EvictIdleSandboxesJob`），v1.16 及之后版本
+- 适用条件：排查长耗时对话（`>2h`）沙箱中途失效（`4052`）或高负载命令中途报 `4053` 熔断时
+- 结论或建议：
+  1. **运行期 5 分钟心跳续期（防 `#94188`）**：早期版本仅在 Run 启动时登记 120 分钟活跃锁与 `touchIdle`，超 2 小时会被 `EvictIdleSandboxesJob` 误回收报 `4052`。v1.16 修复后，只要 `activeWebRunCount >= 1`，`service-agent` 每 5 分钟（实测精确 `+300,001 ms`）同步续期 Redis `buddy:sandbox:active:<compId>_<userId>` 成员过期时间与 `buddy:sandbox:idle:index`；Run 结束后立即清理活跃锁并刷新空闲时间，无僵尸锁。
+  2. **`4053` 排查须区分两类根因**：除 [K-011](#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法) 的缺省 60s 交换超时外，当命令显式传了大 `timeout` 且未触发后台回收时，若 `sandbox-router` 报 `HTTP 500` 且紧随 `K8sSandboxAdapter` 日志 `unknown 无法确认沙箱可用 ... reason: Pod 归属不匹配或缺少运行状态`，高度指向沙箱 Pod 因高内存负载（如无头 Chromium / SwiftShader 软渲染）异常重启重建；因 `500` 非可恢复码且探活为 `UNKNOWN`，框架直接抛 `4053` 熔断。
+- 依据：禅道 `#94188`（`2026-12-23` 预生产 Redis 毫秒级快照验证关闭）；`2026-12-23` 测试环境 `service-agent@dev1.16`（`bccd2c68`）`4053` 熔断 ELK 与 Langfuse 脱敏排查
+- 关联任务／用例：[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)、[K-011](#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法)
+- 确认人：用户确认沉淀（2026-12-25）
+- 最近核对日期：2026-12-25
+- 失效条件或复核提示：沙箱活跃续期周期、空闲回收策略或 `EnvInjectingK8sSandbox` 可恢复状态码集合调整时复核
+
+## K-021：1.16 音视频转写链路权限边界、COS 身份核验与跨服务日志排查口径
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋测试环境实测）
+- 适用模块与版本：`service-agent`（`ToolkitFactory.java`、`VideoAssetLifecycleSupport.java`、`VideoMediaClient.java`）、`service-video`（`beta@8ccd815d`），v1.16 及之后版本
+- 适用条件：测试或排查长音频上传转写（最高 1 小时 / 自动分片）、计费核对及 `4307`/`4308` 异常时
+- 结论或建议：
+  1. **内部专家不挂载音视频分析工具**：`ToolkitFactory` 按 `!internalAgent` 条件挂载 `analyze_video_asset` 与 `AudioAnalysisTool`。千锤话术进化专家等内部专家（`agents.internal = 1`）上传音频时因无官方工具，可能回退沙箱安装本地 `whisper`/`sherpa-onnx` 耗时数十分钟；排查“音频分析极慢”须先核对 `agent_id` 的 `internal` 标记。
+  2. **COS 内容身份核验与失败护栏（`#94255`）**：`VideoAssetLifecycleSupport.contentIdentity` 已改为单例 `cos.getObjectMetadata(objectKey)` 并在异常时输出含 `attachmentId`/`objectKey`/`elapsedMs`/`statusCode`/`requestId` 的脱敏 `WARN` 日志（不含签名），配合 `mediaFallbackGuard` 阻止失败后无休止回退沙箱本地转写。
+  3. **缓存、静音与跨服务日志口径**：① 相同音频跨会话二次转写命中缓存可毫秒级返回且零重复扣费；② 纯静音音频转写为空文本且 `charged_points = 0.00`；③ 超 480s 长音频由 `service-video` 自动无重编码分片调 MiniMax（59m41s 约 8 片）；④ `service-video` 的 `VideoProviderHttp` ELK 日志未携带 `attachmentId` / `mediaRequestId`，跨服务追踪时须结合 `video_call` 记录与时间窗定位。
+- 依据：禅道 `#94223`、`#94255`（`service-agent` `dev1.16@22f5ac85`，`2026-12-24` 测试环境 59m41s MP3 8 片转写与 72 条专项对抗实测关闭）
+- 关联任务／用例：[KB-V116-001](../tests/cases/KB-V116-001.md)、[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)
+- 确认人：用户确认沉淀（2026-12-25）
+- 最近核对日期：2026-12-25
+- 失效条件或复核提示：内部专家放开音视频分析工具、分片阈值变更或 `service-video` 补齐 `attachmentId` 日志 MDC 时复核
 
 ## 知识条目模板（不是已确认知识）
 

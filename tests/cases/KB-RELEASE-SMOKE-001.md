@@ -316,59 +316,58 @@ PY
 
 ---
 
-## SMOKE-004：【多模态与产物】文生图生成、可用性验证与文件库保存
+## SMOKE-004：【多模态与产物】文生图自动入库、可用性验证与清理闭环（对齐 `K-009`）
 
-- **覆盖目标**：验证文生图工具（`text_to_image`）生成、图片链接可访问、保存到文件库（`save_image_to_library`）及积分扣减。
-- **前置条件**：账号积分余额充足。
+- **覆盖目标**：验证文生图工具（`text_to_image`）生成、自动结算并永久入库（按 `K-009` **免调 `save_image_to_library`**）、v1.16 尺寸比例规则、图片链接 HTTP 200 可访问、积分扣减及删除后 COS 清理。
+- **前置条件**：账号积分余额充足（参考 `K-009`，建议 `> 150` 积分）。
 
 ### 执行步骤（Agent / CLI 方式）
 
 ```bash
-# Step 1: 发起文生图请求
+# Step 1: 发起文生图请求（按 K-009 成功即自动入库，无需二次保存）
 node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
   "请生成一张16:9的极简科技风浅蓝背景横幅图，画面中不要出现任何文字，适合作为客服团队早会封面。" \
   --out "$RUN_DIR/artifacts/smoke004_r1" --json > "$RUN_DIR/artifacts/smoke004_r1.json"
 
 export S4_THREAD=$(python3 -c "import json; print(json.load(open('$RUN_DIR/artifacts/smoke004_r1.json'))['threadId'])")
 
-# Step 2: 回读消息提取图片 URL 并验证 HTTP 200 可访问
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js messages --cache-only --session "$S4_THREAD" --json > "$RUN_DIR/artifacts/smoke004_msgs.json"
-python3 - <<'PY'
-import json, os, re, urllib.request
-raw = open(f"{os.environ['RUN_DIR']}/artifacts/smoke004_msgs.json").read()
-urls = sorted(set(re.findall(r'https?://[^\s"\'<>)]+\.(?:png|jpg|jpeg|webp)[^\s"\'<>)]*', raw, re.I)))
-print('提取到的图片 URL 数量:', len(urls))
-for u in urls[:3]:
-    req = urllib.request.Request(u, method='HEAD')
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        print('  HTTP', resp.status, 'Content-Type:', resp.headers.get('Content-Type'), 'Length:', resp.headers.get('Content-Length'))
+# Step 2: 核验工具链路（命中 text_to_image 且未多余调用 save_image_to_library）
+PYTHONPATH="$RUN_DIR" python3 - <<'PY'
+from smoke_api import trace
+tools = trace('smoke004_r1')['tools']
+names = [t['name'] for t in tools]
+print('工具列表:', names)
+if not any(t['name'] == 'text_to_image' and t['level'] != 'ERROR' for t in tools):
+    raise RuntimeError('未核实 text_to_image 成功调用')
+if 'save_image_to_library' in names:
+    raise RuntimeError('按 K-009 生图已自动入库，不应重复调用 save_image_to_library')
 PY
 
-# Step 3: 保存生成的图片到文件库并验证入库
-node .agents/skills/kb-test-execution/scripts/kb_e2e.js ask --cache-only \
-  --session "$S4_THREAD" \
-  "把刚才生成的这张图片保存到我的文件库，命名为 smoke-banner-test。" \
-  --out "$RUN_DIR/artifacts/smoke004_r2" --json > "$RUN_DIR/artifacts/smoke004_r2.json"
-
+# Step 3: 核对本会话文件库已自动入库并验证图片 URL HTTP 200 可访问（清理前可按需下载留证）
 PYTHONPATH="$RUN_DIR" python3 - <<'PY'
-import json, os
+import os, urllib.request
 from smoke_api import api
 items = api('POST', '/web/agent/api/v1/library/list-by-session', {'sessionId': os.environ['S4_THREAD']})
-if not isinstance(items, list) or not any(
-        row.get('fileCategory') == 'image' and 'smoke-banner-test' in json.dumps(row) for row in items):
-    raise RuntimeError('未在本会话文件库查到目标图片')
-print('已命中本会话目标图片，按本次返回的 attachmentId 核实并清理')
+images = [row for row in (items or []) if row.get('fileCategory') == 'image' and row.get('accessUrl')]
+if not images:
+    raise RuntimeError('未在本会话文件库查到自动入库的目标图片')
+for row in images[:3]:
+    req = urllib.request.Request(row['accessUrl'], method='HEAD')
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        print('  attachmentId=', row.get('attachmentId'), 'HTTP', resp.status,
+              'Content-Type:', resp.headers.get('Content-Type'), 'Length:', resp.headers.get('Content-Length'))
+print('按本次返回的 attachmentId 清理测试图片，清理后原 accessUrl 应返回 HTTP 404（见 K-009）')
 PY
 ```
 
 ### 人工 Web 端操作步骤（备选）
-1. 新建会话发送上述文生图提示词，确认对话内正常渲染出浅蓝极简风格图片且无裂图、产物计数正常；
-2. 继续发送保存指令，进入「文件库」确认可查到 `smoke-banner-test` 并可预览大图；验证完后手动删除测试图片。
+1. 新建会话发送上述文生图提示词，确认对话内正常渲染出浅蓝极简风格图片且无裂图、尺寸/比例说明清晰；
+2. 进入「文件库」确认该图片已自动入库且可预览大图；验证完成后按本次新增条目删除，确认清理无残留。
 
 ### 判定标准
 - [ ] **[L1]** 对话返回有效图片 URL，HTTP 探测为 `200` 且 `Content-Type` 为图片类型、大小 > 0。
-- [ ] **[L2]** Langfuse 确认 `text_to_image` 工具调用成功。
-- [ ] **[L3]** `/web/agent/api/v1/library/list-by-session` 查到 `smoke-banner-test`；清理后无残留。
+- [ ] **[L2]** Langfuse 确认 `text_to_image` 调用成功，且未冗余调用 `save_image_to_library`（按 `K-009`）。
+- [ ] **[L3]** `/web/agent/api/v1/library/list-by-session` 查到自动入库的本轮图片；按 `attachmentId` 删除后文件库无残留且原 COS 链接返回 `404`。
 
 ---
 
@@ -420,13 +419,27 @@ try:
     if not any(m.get('role') == 'assistant' and '定时任务冒烟触发成功' in str(m.get('content')) for m in messages):
         raise RuntimeError('定时会话未输出目标文本')
     obs = ctx.fetch_langfuse_session(sid, out_file=ctx.artifacts_dir / 'smoke005_scheduled.json')
-    inputs = [o.get('input') for o in obs['raw'] if o.get('type') == 'GENERATION']
+    from runner.common import _msg_text, _parse_gen_input, extract_account_context_snapshots
+    inputs = [_parse_gen_input(o.get('input')) for o in obs['raw'] if o.get('type') == 'GENERATION']
     if not obs['rootEnded'] or not inputs or not all(isinstance(i, dict) and isinstance(i.get('tools'), list)
-            and (i.get('sysPrompt') or any(m.get('role') == 'system' and m.get('content')
+            and (i.get('sysPrompt') or any(m.get('role') == 'system' and _msg_text(m)
                                           for m in i.get('messages', []))) for i in inputs):
         raise RuntimeError('缺少定时会话系统提示词或工具清单')
-    if '## 长期记忆索引' in str(inputs) or 'memory_save' in str(inputs):
-        raise RuntimeError('定时会话误挂载记忆')
+    mounted = {t.get('name') or (t.get('function') or {}).get('name') or '' for i in inputs for t in i['tools']}
+    if any(n.startswith('memory_') or 'schedule' in n for n in mounted):
+        raise RuntimeError('定时会话误挂载记忆或调度工具')
+    # 兼容 #93803 定时会话空占位块「## 长期记忆索引\n当前无可见的长期记忆索引。」（见 K-017）
+    snap = extract_account_context_snapshots(obs)
+    sys_texts = '\n'.join(
+        str(i.get('sysPrompt') or '') + '\n' + '\n'.join(_msg_text(m) for m in i.get('messages', []) if m.get('role') == 'system')
+        for i in inputs
+    )
+    has_real_mem = (
+        ('## 长期记忆索引' in sys_texts and '当前无可见的长期记忆索引。' not in sys_texts)
+        or ('## 长期记忆索引' in snap and '当前无可见的长期记忆索引。' not in snap)
+    )
+    if has_real_mem:
+        raise RuntimeError('定时会话误注入真实长期记忆索引')
     print('本次任务 ID、定时会话、状态', owned, sid, hit['status'])
 finally:
     if owned is None:
@@ -452,15 +465,15 @@ PY
 ### 判定标准
 - [ ] **[L1]** 创建定时任务成功，`/web/agent/api/v1/schedule/scheduled` 可查到任务。
 - [ ] **[L1/L3]** 到点后 `/web/agent/api/v1/schedule/executions` 有执行记录，对应定时会话有实际输出文本，无零执行、无「未登录」误报、终态非异常覆盖。
-- [ ] **[L2]** 定时执行 `runId` 的 Langfuse `input` 中 **不包含** `## 长期记忆索引` 与 `memory_save` 工具。
+- [ ] **[L2]** 定时执行 `runId` 的 Langfuse `input` 中未挂载任何 `memory_*` 或 `*_schedule` 工具，且未注入真实长期记忆条目（按 `K-017`，允许 `#93803` 空占位行「当前无可见的长期记忆索引。」）。
 - [ ] **[L3]** 清理后任务列表不再包含该测试任务。
 
 ---
 
-## SMOKE-006：【长期记忆】跨会话写入召回、Cache 稳定性与记忆清理
+## SMOKE-006：【长期记忆】跨会话写入召回、Cache 稳定性与记忆清理（对齐 `K-017`）
 
-- **覆盖目标**：① 交互式会话写入长期记忆并落库；② 新会话召回偏好且 `sysPrompt` 注入 `## 长期记忆索引`；③ 同一新会话第 2 轮 Cache 命中率不被打穿；④ 删除后物理清理干净。
-- **前置条件**：目标环境已执行 `user_memory` 建表 DDL（若报错 `4055` 则直接判环境阻塞）；账号当前记忆条数 `< 100`。
+- **覆盖目标**：① 交互式会话写入长期记忆并落库；② 新会话召回偏好且 `<account_context_snapshot>`（或旧版 `sysPrompt`）注入 `## 长期记忆索引`；③ 同一新会话第 2 轮 Cache 命中率不被打穿；④ 删除后物理清理干净。
+- **前置条件**：目标环境已执行 `user_memory` 建表 DDL（若报错 `4057` 则直接判环境阻塞）；账号当前记忆条数 `< 100`。
 
 ### 执行步骤（Agent / CLI 方式）
 
@@ -469,7 +482,7 @@ PY
 PYTHONPATH="$RUN_DIR" python3 - <<'PY'
 import secrets
 from smoke_api import ctx
-from runner import extract_sys_and_tools_from_obs
+from runner import extract_account_context_snapshots, extract_sys_and_tools_from_obs
 from runner.cases_core import _memory_snapshot, _result_id, _write_ok, _deleted_by_tool
 
 def ask(label, prompt, thread=None):
@@ -501,8 +514,10 @@ try:
         raise RuntimeError('新记忆归属、内容或基线不符')
     owned = created
     b, first = ask('b1', '按我的偏好写100字以内的本周测试进展周报。')
-    if (a['threadId'] == b['threadId'] or tag not in b['answer']
-            or '## 长期记忆索引' not in extract_sys_and_tools_from_obs(first)[0]):
+    sys_prompt = extract_sys_and_tools_from_obs(first)[0]
+    snapshot = extract_account_context_snapshots(first)
+    has_index = ('## 长期记忆索引' in sys_prompt) or ('## 长期记忆索引' in snapshot and tag in snapshot)
+    if a['threadId'] == b['threadId'] or tag not in b['answer'] or not has_index:
         raise RuntimeError('新会话召回或索引未核实')
     _, second = ask('b2', '把周报精简到60字以内，不调用工具。', b['threadId'])
     usage = second['generations'][0]
@@ -530,7 +545,7 @@ PY
 
 ### 判定标准
 - [ ] **[L1/L3]** 会话 A 写入后，`GET /web/agent/api/v1/memory/list` 可查到包含 `SMOKE-MEM-<本轮随机后缀>` 的记录。
-- [ ] **[L1/L2]** 会话 B 第 1 轮回复含 `SMOKE-MEM-<本轮随机后缀>`，且 Langfuse 确认 `sysPrompt` 包含 `## 长期记忆索引`。
+- [ ] **[L1/L2]** 会话 B 第 1 轮回复含 `SMOKE-MEM-<本轮随机后缀>`，且 Langfuse 确认 `<account_context_snapshot>`（或旧版 `sysPrompt`）包含 `## 长期记忆索引` 与本轮暗号。
 - [ ] **[L2]** 会话 B 第 2 轮 Prompt Cache 命中率 **≥ 90%**（待确认：按当前模型基线校准）。
 - [ ] **[L3]** 会话 C 删除后，`GET /web/agent/api/v1/memory/list` 不再包含 `SMOKE-MEM-<本轮随机后缀>` 记录（剩余为 0）。
 
