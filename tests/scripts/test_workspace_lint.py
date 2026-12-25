@@ -184,6 +184,37 @@ class WorkspaceLintTest(unittest.TestCase):
             self.assertEqual(res1.stat().st_mtime_ns, before_mtime1)
             self.assertEqual(art.read_bytes(), before_bytes)
 
+    def test_report_style_detects_token_drift_and_external_cdn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tokens_dir = root / "templates" / "report-base"
+            badcase_dir = root / "templates" / "badcase"
+            tokens_dir.mkdir(parents=True)
+            badcase_dir.mkdir(parents=True)
+            css = ":root {\n" + "\n".join(f"  {t}: #123456;" for t in wl.REPORT_CORE_TOKENS) + "\n}\n"
+            (tokens_dir / "tokens.css").write_text(css, encoding="utf-8")
+            (tokens_dir / "report.html").write_text(
+                '<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark"></head></html>',
+                encoding="utf-8",
+            )
+            (badcase_dir / "index.html").write_text(
+                f'<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark"><style>{css}</style></head></html>',
+                encoding="utf-8",
+            )
+            res_ok = wl.check_report_style(root)
+            self.assertTrue(res_ok["ok"], res_ok)
+
+            # 破坏一个 Token 并注入外链脚本应被拦截
+            bad_css = css.replace("--l-brand: #123456;", "--l-brand: #164c38;")
+            (badcase_dir / "index.html").write_text(
+                f'<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark">'
+                f'<script src="https://cdn.example.com/x.js"></script><style>{bad_css}</style></head></html>',
+                encoding="utf-8",
+            )
+            res_bad = wl.check_report_style(root)
+            self.assertFalse(res_bad["ok"])
+            self.assertGreaterEqual(res_bad["issueCount"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

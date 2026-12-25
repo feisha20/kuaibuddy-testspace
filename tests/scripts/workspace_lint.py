@@ -7,9 +7,10 @@
 子命令：
   links          检查工作区 Markdown 相对链接是否断链或误用 file:// URL
   git-hygiene    检查是否存在 .runtime/、token-*.json、真实 .env* 等被 Git 追踪
+  report-style   检查共享 Token 库与 HTML 报告模板的视觉 Token 一致性及离线无外链红线
   candidates     汇总 .runtime/ 各 Run 中尚待沉淀的知识候选条目（只读信息汇总）
   runtime-stats  统计 .runtime/ 目录树体积、文件数与 Run 数量（只读信息汇总）
-  all            顺序执行以上四项检查；仅 links 断链或 git-hygiene 违规时返回非零退出码
+  all            顺序执行以上全部检查；links、git-hygiene 或 report-style 违规时返回非零退出码
 """
 
 from __future__ import annotations
@@ -390,6 +391,70 @@ def collect_runtime_stats(root: Path) -> dict[str, Any]:
     }
 
 
+REPORT_CORE_TOKENS = (
+    "--l-bg", "--l-surface", "--l-text-strong", "--l-text", "--l-border", "--l-brand",
+    "--l-ok", "--l-fail", "--l-block", "--l-notrun",
+    "--d-bg", "--d-surface", "--d-text-strong", "--d-text", "--d-border", "--d-brand",
+    "--d-ok", "--d-fail", "--d-block", "--d-notrun",
+)
+EXTERNAL_ASSET_RE = re.compile(
+    r"""(?:<link[^>]+href=["']https?://|<script[^>]+src=["']https?://|@import\s+url\(['"]?https?://)""",
+    re.IGNORECASE,
+)
+
+
+def _extract_token_map(text: str) -> dict[str, str]:
+    return {
+        m.group(1): re.sub(r"\s+", " ", m.group(2).strip())
+        for m in re.finditer(r"(--(?:l|d)-[a-z0-9-]+)\s*:\s*([^;]+);", text)
+    }
+
+
+def check_report_style(root: Path) -> dict[str, Any]:
+    """校验共享 tokens.css 与工作区标准 HTML 模板的 Token 同步及零外链红线。"""
+    tokens_file = root / "templates" / "report-base" / "tokens.css"
+    if not tokens_file.is_file():
+        return {"ok": True, "skipped": True, "filesChecked": 0, "issueCount": 0, "issues": []}
+
+    issues: list[dict[str, str]] = []
+    base_tokens = _extract_token_map(tokens_file.read_text(encoding="utf-8", errors="replace"))
+    for tok in REPORT_CORE_TOKENS:
+        if tok not in base_tokens:
+            issues.append({"file": "templates/report-base/tokens.css", "reason": f"缺少核心样式 Token {tok}"})
+
+    targets = [
+        root / "templates" / "report-base" / "report.html",
+        root / "templates" / "badcase" / "index.html",
+        root / ".agents" / "skills" / "kb-suite-runner" / "assets" / "kb-suite-001-report.html",
+    ]
+    checked = 1  # tokens.css
+    for path in targets:
+        if not path.is_file():
+            continue
+        checked += 1
+        rel = str(path.relative_to(root))
+        content = path.read_text(encoding="utf-8", errors="replace")
+        if EXTERNAL_ASSET_RE.search(content):
+            issues.append({"file": rel, "reason": "检测到外部 HTTP(S) 样式或脚本外链，违反离线单文件规范"})
+        if 'name="color-scheme"' not in content:
+            issues.append({"file": rel, "reason": '缺少 <meta name="color-scheme" content="light dark"> 声明'})
+        if path.name != "report.html":
+            tpl_tokens = _extract_token_map(content)
+            for tok in REPORT_CORE_TOKENS:
+                expected = base_tokens.get(tok)
+                actual = tpl_tokens.get(tok)
+                if expected and actual != expected:
+                    issues.append({"file": rel, "reason": f"Token {tok} 漂移（期望 {expected}，实际 {actual}）"})
+
+    return {
+        "ok": len(issues) == 0,
+        "skipped": False,
+        "filesChecked": checked,
+        "issueCount": len(issues),
+        "issues": issues,
+    }
+
+
 def run_command_action(action: str, root: Path) -> tuple[dict[str, Any], int]:
     """执行只读子命令并返回结构化结果与退出码。"""
     if action == "links":
@@ -398,6 +463,9 @@ def run_command_action(action: str, root: Path) -> tuple[dict[str, Any], int]:
     if action == "git-hygiene":
         res = check_git_hygiene(root)
         return {"gitHygiene": res}, (0 if res["ok"] else 1)
+    if action == "report-style":
+        res = check_report_style(root)
+        return {"reportStyle": res}, (0 if res["ok"] else 1)
     if action == "candidates":
         return {"candidates": collect_candidates(root)}, 0
     if action == "runtime-stats":
@@ -405,14 +473,16 @@ def run_command_action(action: str, root: Path) -> tuple[dict[str, Any], int]:
     if action == "all":
         links_res = check_links(root)
         hygiene_res = check_git_hygiene(root)
+        style_res = check_report_style(root)
         cand_res = collect_candidates(root)
         stats_res = collect_runtime_stats(root)
-        ok = bool(links_res["ok"] and hygiene_res["ok"])
+        ok = bool(links_res["ok"] and hygiene_res["ok"] and style_res["ok"])
         return (
             {
                 "ok": ok,
                 "links": links_res,
                 "gitHygiene": hygiene_res,
+                "reportStyle": style_res,
                 "candidates": cand_res,
                 "runtimeStats": stats_res,
             },
@@ -432,6 +502,14 @@ def _print_human_report(payload: dict[str, Any]) -> None:
         print(f"[git-hygiene] 已追踪 {gh['trackedFilesCount']} 个文件，违规 {gh['violationCount']} 项")
         for v in gh["violations"]:
             print(f"  - {v['path']} ({v['reason']})")
+    if "reportStyle" in payload:
+        rs_style = payload["reportStyle"]
+        if rs_style.get("skipped"):
+            print("[report-style] 跳过（当前目录未包含 templates/report-base/tokens.css）")
+        else:
+            print(f"[report-style] 检查 {rs_style['filesChecked']} 个模板/样式文件，异常 {rs_style['issueCount']} 项")
+            for issue in rs_style["issues"]:
+                print(f"  - {issue['file']} ({issue['reason']})")
     if "candidates" in payload:
         cd = payload["candidates"]
         print(f"[candidates] 只读扫描 {cd['runsScanned']} 个运行目录，待关注候选 {cd['pendingCount']} 项")
@@ -459,7 +537,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="KuaiBuddy 工作区只读检查与运行目录统计工具")
     parser.add_argument(
         "action",
-        choices=("links", "git-hygiene", "candidates", "runtime-stats", "all"),
+        choices=("links", "git-hygiene", "report-style", "candidates", "runtime-stats", "all"),
         help="要执行的只读检查子命令",
     )
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="工作区根目录（默认当前仓库根）")

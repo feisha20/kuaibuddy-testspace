@@ -15,6 +15,7 @@
 | 核心回归、指定 CASE 或合并报告 | [kb-suite-runner](.agents/skills/kb-suite-runner/SKILL.md) | 仅预览用 `--dry-run`，仅查报告不重跑。回归复用 [TASK-005](tasks/TASK-005-核心能力跨环境回归.md) |
 | 分析生产指定周期新建会话质量 | [TASK-004](tasks/TASK-004-生产环境指定周期对话质量分析.md) | 核实生产只读授权与本机全局 `kuaibuddy-staff` 可用性 |
 | 读写禅道需求、任务、测试单、用例或缺陷 | [zentao-qa](.agents/skills/zentao-qa/SKILL.md) | 仅涉及禅道时读[禅道配置](README.md#禅道配置)，写入另核授权 |
+| 生成测试/排查/对比 HTML 报告或预览 Artifact | [HTML 报告规范](docs/html-report-standard.md) | 按场景路由至 `kb-suite-runner`、Badcase 或[通用渲染器](templates/report-base/README.md)，禁止临时自创风格 |
 
 探索、测试或排障前，按对象、错误码或场景检索 `tasks/`、`tests/` 和[已确认经验](docs/knowledge.md#按场景查阅)，同目标优先复用并注明依据。已知知识编号直接提取该条，否则用 `rg -n '^## K-[0-9]+' docs/knowledge.md` 定位标题。只读命中条目，核对适用条件和日期。需要环境、版本或正式依据时查[项目事实](docs/project.md)对应段落。
 
@@ -38,6 +39,7 @@
 - 每个正式 Run 保存 `plan.md`、`execution.md`、`result.md` 和 `logs/`、`screenshots/`、`artifacts/`。计划写脱敏目标、范围及依据。记录环境、实际时间、完整 Git 提交号、工作树变更、用例、实际命令和证据。
 - 时间筛选、记录及回复统一用北京时间（`+08:00`）。查询前按接口时区换算，UTC 原始时间转为北京时间展示。
 - 结果分通过、失败、阻塞、未执行四类。区分事实、推断与缺失证据，未执行不得计为通过。
+- 输出 HTML 报告或预览 Artifact 须遵循[HTML 报告规范](docs/html-report-standard.md)，使用指定模板或[通用渲染器](templates/report-base/render_report.py)数据驱动生成，执行脱敏与凭据门禁。
 
 ## 共享资产与变更
 

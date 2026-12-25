@@ -1,0 +1,186 @@
+{
+  "schemaVersion": "kb-generic-report.v1",
+  "meta": {
+    "title": "v1.16 专项能力验证示例报告",
+    "subtitle": "展示 KuaiBuddy 统一 HTML 报告视觉语言与全部 8 类标准积木块（虚构示例数据）",
+    "reportType": "专项验证",
+    "env": "demo",
+    "status": "passed",
+    "statusLabel": "示例通过",
+    "generatedAt": "2026-12-25 16:40:00 +08:00",
+    "taskId": "无（单次请求）",
+    "runId": "20261225T084000Z-通用报告样式样例-demo01",
+    "badges": [
+      { "text": "单文件离线", "tone": "brand" },
+      { "text": "虚构样例", "tone": "neutral" }
+    ],
+    "footerNote": "本报告为虚构样式示例，用于核对浅/深双色主题、响应式表格与打印排版效果。"
+  },
+  "summary": {
+    "headline": "所有核心检查项均按统一标准完成渲染，支持无闪烁深浅色切换、窄屏卡片表格与零外链离线分享。",
+    "highlights": [
+      "视觉 Token 与 KB-SUITE-001 核心回归面板完全同源，浅色/深色对比度一致。",
+      "服务端全量 HTML 转义 + 内置凭据与外发脱敏门禁，防止敏感信息随报告泄露。"
+    ],
+    "recommendation": "后续所有非 KB-SUITE-001 报告优先通过本渲染器由 JSON 一键生成，不再临时手写独立 CSS。"
+  },
+  "kpis": [
+    { "label": "检查项通过", "value": "6 / 6", "sub": "核心链路 100%", "tone": "ok" },
+    { "label": "缓存命中率", "value": "94.6%", "sub": "基线 >= 85%", "tone": "brand" },
+    { "label": "P95 响应耗时", "value": "4.2 s", "sub": "较上版 -18%", "tone": "ok" },
+    { "label": "待关注风险", "value": "1 项", "sub": "低优先级观测项", "tone": "block" }
+  ],
+  "sections": [
+    {
+      "title": "环境与基线信息",
+      "type": "kv_grid",
+      "badge": { "text": "只读采集", "tone": "neutral" },
+      "items": [
+        { "label": "目标环境", "value": "示例环境 (demo)", "tone": "brand" },
+        { "label": "主用模型", "value": "demo-model-pro (256K)", "mono": true },
+        { "label": "压缩阈值", "value": "240,000 tokens", "mono": true, "tabular": true },
+        { "label": "执行时区", "value": "Asia/Shanghai (+08:00)", "mono": true }
+      ]
+    },
+    {
+      "title": "检查项明细表",
+      "desc": "窄屏下将自动折叠为带中文列标签的卡片列表，桌面端保持表头与首列吸顶。",
+      "type": "table",
+      "caption": "专项检查项执行结果明细",
+      "columns": [
+        { "label": "检查项" },
+        { "label": "状态", "align": "center" },
+        { "label": "耗时", "align": "right", "mono": true, "tabular": true },
+        { "label": "关键结论" }
+      ],
+      "rows": [
+        {
+          "tone": "ok",
+          "cells": [
+            "多轮上下文与缓存",
+            { "text": "通过", "pill": "ok" },
+            "3.8 s",
+            "5 轮串行首轮建缓存，次轮起命中率稳定高于 90%"
+          ]
+        },
+        {
+          "tone": "ok",
+          "cells": [
+            "定时任务闭环",
+            { "text": "通过", "pill": "ok" },
+            "5.1 s",
+            "创建、列表回读、停用与删除四步全闭环，无残留"
+          ]
+        },
+        {
+          "tone": "block",
+          "cells": [
+            "长文档边界压测",
+            { "text": "待观察", "pill": "block" },
+            "11.4 s",
+            "首字节耗时略高，建议持续观测高峰时段队列长度"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "候选模型横向对比",
+      "type": "comparison",
+      "items": [
+        {
+          "title": "方案 A · 主模型基线",
+          "badge": "推荐默认",
+          "badgeTone": "ok",
+          "highlight": true,
+          "metrics": [
+            { "label": "工具调用准确率", "value": "100%" },
+            { "label": "平均耗时", "value": "4.2 s", "mono": true },
+            { "label": "单次积分", "value": "12.4", "mono": true }
+          ],
+          "bullets": ["长上下文稳定性最高", "Prompt Cache 复用率优异"]
+        },
+        {
+          "title": "方案 B · 轻量快响应",
+          "badge": "备选对比",
+          "badgeTone": "neutral",
+          "metrics": [
+            { "label": "工具调用准确率", "value": "91.7%" },
+            { "label": "平均耗时", "value": "2.6 s", "mono": true },
+            { "label": "单次积分", "value": "5.8", "mono": true }
+          ],
+          "bullets": ["低延迟成本优", "复杂多工具编排偶发遗漏回读步骤"]
+        }
+      ]
+    },
+    {
+      "title": "关键指标分布",
+      "type": "bars",
+      "items": [
+        { "label": "Prompt Cache 命中率", "value": "94.6%", "percent": 94.6, "tone": "ok", "note": "5 轮对话累计 cached_tokens / prompt_tokens" },
+        { "label": "自动化断言通过率", "value": "100.0%", "percent": 100, "tone": "brand" },
+        { "label": "高峰队列水位", "value": "68.0%", "percent": 68, "tone": "block", "note": "接近 70% 观测提醒线" }
+      ]
+    },
+    {
+      "title": "执行与排查时间线",
+      "type": "timeline",
+      "items": [
+        {
+          "time": "16:30:05 +08:00",
+          "title": "只读预检完成",
+          "badge": "通过",
+          "tone": "ok",
+          "detail": "确认服务健康、Nacos 模型池配置与基线一致。"
+        },
+        {
+          "time": "16:34:18 +08:00",
+          "title": "复测边界场景并核对日志",
+          "badge": "已闭环",
+          "tone": "brand",
+          "detail": "补充校验多行工具输出解析与清理状态回查。",
+          "codeTitle": "查看复测命令示例",
+          "code": "python3 templates/report-base/render_report.py --sample --out demo.html"
+        }
+      ]
+    },
+    {
+      "title": "风险提示",
+      "type": "callout",
+      "tone": "warn",
+      "heading": "高峰时段观测建议",
+      "body": "上述示例数据仅用于模板演示，正式发版评审请以实测 Run 的脱敏数据为准。",
+      "items": [
+        "外发前必须运行默认门禁校验，严禁附带凭据或工作区内部路径。"
+      ]
+    },
+    {
+      "title": "分组结论卡片",
+      "type": "cards",
+      "items": [
+        {
+          "title": "已证实事实",
+          "badge": "事实",
+          "tone": "ok",
+          "summary": "所有核心用例与单测均离线可复现。",
+          "bullets": ["零外部 CDN 依赖", "支持深浅双色与打印导出"]
+        },
+        {
+          "title": "后续跟进项",
+          "badge": "待跟进",
+          "tone": "block",
+          "summary": "持续关注新报告场景对积木块的扩展诉求。",
+          "bullets": ["如有新通用模块，统一沉淀到 report-base 而非单页定制"]
+        }
+      ]
+    },
+    {
+      "title": "使用原则清单",
+      "type": "list",
+      "ordered": true,
+      "items": [
+        { "lead": "按场景选模板", "text": "KB-SUITE-001 用专属面板，Badcase 用案例库模板，其余一律用本通用渲染器。" },
+        { "lead": "数据驱动渲染", "text": "只维护结构化 JSON，不手写散落的页面内联 CSS。" }
+      ]
+    }
+  ]
+}

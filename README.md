@@ -56,5 +56,5 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 ## 查找与共享资产
 
 - 查依据用[项目说明](docs/project.md)和[已确认经验](docs/knowledge.md)。可复用发现按[知识流程](docs/knowledge-workflow.md)确认后入库。
-- 查执行方法用[项目技能](.agents/skills/)、[任务定义](tasks/)、[用例导航](tests/cases/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。[原设计方案](Agent测试工作区规划设计方案.md)仅作背景。
+- 查执行方法用[项目技能](.agents/skills/)、[任务定义](tasks/)、[用例导航](tests/cases/README.md)、[HTML 报告规范](docs/html-report-standard.md)、[通用报告模板](templates/report-base/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。[原设计方案](Agent测试工作区规划设计方案.md)仅作背景。
 - 用 `git status --short` 和 `git diff` 人工核对长期资产。忽略规则不会取消已跟踪文件。关键证据另存受控位置，至少保留到相关结论复核、缺陷处理或交付完成。Git 不同步个人执行记录。
