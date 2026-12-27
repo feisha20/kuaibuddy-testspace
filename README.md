@@ -24,8 +24,8 @@ git check-ignore -v .runtime/example.log
 
 | 要使用的能力 | 准备工作 |
 |---|---|
-| 登录或发起对话 | 从[环境表](docs/project.md#测试环境与权限)选本机配置，按[对话 CLI](.agents/skills/kb-test-execution/references/kuai-buddy-cli.md)填写并显式指定 `KB_ENV_FILE` |
-| Langfuse、ELK | 参考[配置总模板](.env.example)填写根目录 `.env.observability`，核对[观测组](docs/project.md#观测服务与环境) |
+| 登录或发起对话 | 从[环境表](docs/项目说明.md#测试环境与权限)选本机配置，按[对话 CLI](.agents/skills/kb-test-execution/references/kuai-buddy-cli.md)填写并显式指定 `KB_ENV_FILE` |
+| Langfuse、ELK | 参考[配置总模板](.env.example)填写根目录 `.env.observability`，核对[观测组](docs/项目说明.md#观测服务与环境) |
 | 只读查库、查源码 | 按需连接 DBX、PWTest MCP，核实目标库或代码项目权限 |
 | 生产周期分析 | [kb-prod-review](.agents/skills/kb-prod-review/SKILL.md) 依赖本机全局 `kuaibuddy-staff`，另需生产只读授权 |
 
@@ -55,7 +55,7 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 
 ## 查找与共享资产
 
-- 查依据用[项目说明](docs/project.md)和[已确认经验](docs/knowledge.md)。可复用发现按[知识流程](docs/knowledge-workflow.md)确认后入库。
-- 查执行方法用[项目技能](.agents/skills/)、[用例导航](tests/cases/README.md)、[HTML 报告规范](docs/html-report-standard.md)、[通用报告模板](templates/report-base/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。
+- 查依据用[项目说明](docs/项目说明.md)和[已确认经验](docs/已确认经验.md)。可复用发现按[知识流程](docs/知识积累流程.md)确认后入库。
+- 查执行方法用[项目技能](.agents/skills/)、[用例导航](tests/cases/README.md)、[HTML 报告规范](docs/测试报告规范.md)、[通用报告模板](templates/report-base/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。
 - 用 `git status --short` 和 `git diff` 人工核对长期资产。忽略规则不会取消已跟踪文件。关键证据另存受控位置，至少保留到相关结论复核、缺陷处理或交付完成。Git 不同步个人执行记录。
 - 项目技能只同步通用文件，不复制个人配置、凭据与防重账本。

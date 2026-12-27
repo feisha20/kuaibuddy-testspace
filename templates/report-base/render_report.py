@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KuaiBuddy 通用单文件 HTML 报告渲染器（Schema: kb-generic-report.v1）。
 
-将结构化 JSON 渲染为完全符合 docs/html-report-standard.md 的离线单文件 HTML：
+将结构化 JSON 渲染为完全符合 docs/测试报告规范.md 的离线单文件 HTML：
 - 共享 templates/report-base/tokens.css（与 KB-SUITE-001 基准面板 1:1 视觉一致）
 - 纯 Python 3.9+ 标准库实现，严格服务端 HTML 转义（零 XSS、禁用 JS 也可读）
 - 内置凭据红线阻断（不可绕过）与外发内部引用拦截（可用 --allow-internal 显式放行本机排查）
@@ -71,6 +71,7 @@ VALID_SECTION_TYPES = frozenset(
 # 与 .agents/skills/kb-suite-runner/scripts/suite_helper.py 保持一致的外发与凭据门禁
 BANNED_EXTERNAL_TOKENS = (
     "KB-SUITE-001.md",
+    "docs/已确认经验.md",
     "docs/knowledge.md",
     "render_suite_report",
     ".runtime/",

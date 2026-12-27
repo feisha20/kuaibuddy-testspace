@@ -4,7 +4,7 @@
 - **所属支柱**：发版准出体系（与 [KB-RELEASE-PREFLIGHT-001.md](KB-RELEASE-PREFLIGHT-001.md)、[KB-SUITE-001.md](KB-SUITE-001.md)、[KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) 配套）
 - **优先级**：P0（每次发版或热修复前的快速自动化准出检查）
 - **适用环境**：`test` / `preprod`（`prod` 仅在获明确授权时执行且须遵守自清理约束）
-- **关联资产**：[KB-SUITE-001.md](KB-SUITE-001.md)、[kb-suite-runner](../../.agents/skills/kb-suite-runner/SKILL.md)、[knowledge.md](../../docs/knowledge.md)
+- **关联资产**：[KB-SUITE-001.md](KB-SUITE-001.md)、[kb-suite-runner](../../.agents/skills/kb-suite-runner/SKILL.md)、[已确认经验.md](../../docs/已确认经验.md)
 
 > **设计原则（单真源）**：所有核心用例提示词、多口径断言与 `try...finally` 清理逻辑统一维护在 [KB-SUITE-001.md](KB-SUITE-001.md) 及 `kb-suite-runner` 代码中。本文件仅定义「发版 10 分钟快速冒烟」的子集组合、增量中文技能边界检查及按变更面叠加的专项路由。
 
@@ -30,7 +30,7 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 
 | 子集编号 | 冒烟验证核心链路 | 重点防回退项 |
 |---|---|---|
-| `CASE-01` | 多轮基础对话与静态前缀 Prompt Cache | 跨轮缓存命中率 ≥ 90%、`#93803` 前缀隔离（[K-017](../../docs/knowledge.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)） |
+| `CASE-01` | 多轮基础对话与静态前缀 Prompt Cache | 跨轮缓存命中率 ≥ 90%、`#93803` 前缀隔离（[K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)） |
 | `CASE-03` | 长期记忆写入、跨会话召回、异常兜底与精准删除 | `#93803` `<account_context_snapshot>` 召回、无 `4057`/`4059` |
 | `CASE-06` | 定时任务全生命周期、真实触发与会话隔离 | 周期调度创建/改频/真实触发、`#94232` 鉴权、定时会话无真实记忆 |
 | `CASE-07` | 沙箱文件/CLI 工具链、联网 `web_fetch` 与大输出卸载 | `web_search` 禁用隔离、`ToolResultEviction`、无 `4052`/`4053` |
@@ -49,7 +49,7 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
      "/<中文技能名> 请仅用 50 字以内简短说明该技能的用途（只读，不要修改任何文件或调用外部写工具）。" \
      --out "<RUN_DIR>/artifacts/smoke_cn_skill" --json
    ```
-3. **判定标准**：回复准确概括该中文技能内容；Langfuse 核验静默工具 `load_skill_through_path` 成功加载中文路径（非 `skill-<id>` 逃逸失败，见 [K-003](../../docs/knowledge.md#k-003静默工具调用不落库且不透出-sse排查需查-langfuseelk)）。
+3. **判定标准**：回复准确概括该中文技能内容；Langfuse 核验静默工具 `load_skill_through_path` 成功加载中文路径（非 `skill-<id>` 逃逸失败，见 [K-003](../../docs/已确认经验.md#k-003静默工具调用不落库且不透出-sse排查需查-langfuseelk)）。
 
 ---
 

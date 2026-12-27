@@ -12,11 +12,11 @@
      - **查近期变更与跨环境差异**：`list_code_commits`（查分支或指定 `file_path` 提交历史）、`compare_code_refs`（比对 `base_ref` 与 `head_ref`，如 `master` vs `beta`/迭代分支，建议先 `include_patch: false` 看文件列表再按 `file_path` 拉 Patch）、`read_code_commit`（看单次提交 Diff）、`blame_code_file`（追查报错行引入提交，单次最多 150 行）。
    - **边界与降级**：若 `pwtest` MCP 未连接、缺少「项目源码」权限或目标分支未同步，明确记入证据缺口，不猜测源码实现；仅在用户明确提供本地源码路径时才回退本地只读排查。
 2. **高频故障 → 核心源码直达表**：
-   - 错误码 / 静默工具 / 事件枚举 → 先看 [业务错误码全量映射](../../../../docs/biz-codes.md) 与 [系统架构说明](../../../../docs/architecture.md)，源码 `base` `BizCode.java`、`ToolName.java`、`AguiCustomEvent.java`
+   - 错误码 / 静默工具 / 事件枚举 → 先看 [业务错误码全量映射](../../../../docs/业务错误码表.md) 与 [系统架构说明](../../../../docs/系统架构.md)，源码 `base` `BizCode.java`、`ToolName.java`、`AguiCustomEvent.java`
    - Run 生命周期 / 取消 / 超时 / `safeStack` → `service-agent` `RunLifecycle.java`、`RunDiagnostics.java`、`InterruptMiddleware.java`
    - 模型路由 / 冷却切模 / 空响应重试 → `ManagedModelRoutingService`、`ManagedModelMiddleware`、`ModelSelector.java`、`ModelOutputMiddleware.java`（机制见 [模型分组路由与积分计费说明](../../../../docs/模型分组路由与积分计费说明.md)）
    - Prompt 组装 / 缓存失效 / 上下文裁剪 → `AgentFactory.java`、`SkillRepository.java`
-   - 沙箱 `4052`/`4053` 超时熔断 → `ToolkitFactory.java`、`EnvInjectingK8sSandbox.java`、`SandboxKeeper.java`（定位步骤见 [K-011](../../../../docs/knowledge.md#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法)）
+   - 沙箱 `4052`/`4053` 超时熔断 → `ToolkitFactory.java`、`EnvInjectingK8sSandbox.java`、`SandboxKeeper.java`（定位步骤见 [K-011](../../../../docs/已确认经验.md#k-011沙箱-execute-缺省-60s-交换超时叠加-legacy-协议触发-4053-熔断的定位方法)）
    - 积分结算与冻结快照 → `PointsSettlementServiceImpl.java`
    - 视频生成 / 处理（`VIDEO_*` 阶段）→ 检索 `service-video` 仓（先用 `list_code_tree` 或 `search_code` 定位入口类）
 3. **非 Git 代码源**：

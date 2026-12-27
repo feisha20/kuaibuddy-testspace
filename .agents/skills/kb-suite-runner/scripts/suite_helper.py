@@ -31,6 +31,7 @@ VALID_CLEANUP_STATUSES = {"passed", "failed", "partial", "not_needed", "unknown"
 
 BANNED_EXTERNAL_TOKENS = (
     "KB-SUITE-001.md",
+    "docs/已确认经验.md",
     "docs/knowledge.md",
     "render_suite_report",
     ".runtime/",

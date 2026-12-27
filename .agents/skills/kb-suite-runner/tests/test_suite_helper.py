@@ -214,7 +214,8 @@ class SuiteHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for label, mutator in [
-                ("knowledge-md", lambda d: d["aiSummary"]["sections"][0]["items"].append("详见 docs/knowledge.md")),
+                ("knowledge-md-zh", lambda d: d["aiSummary"]["sections"][0]["items"].append("详见 docs/已确认经验.md")),
+                ("knowledge-md-legacy", lambda d: d["aiSummary"]["sections"][0]["items"].append("详见 docs/knowledge.md")),
                 ("k-001", lambda d: d["aiSummary"].update({"recommendation": "参考 K-001 处理"})),
                 ("k-008", lambda d: d["aiSummary"].update({"recommendation": "参考 K-008 处理"})),
                 ("k-010-cjk", lambda d: d["aiSummary"]["sections"][0]["items"].append("按K-010核验归属")),

@@ -18,7 +18,7 @@
 ## 3. 平台工具契约、安全边界与已知工程陷阱
 
 ### 3.1 通用 Web 接口与协议约定
-- 网关业务成功码统一为 **`code = 8`**（常见错误分段见 [biz-codes.md](../../../../docs/biz-codes.md)）。
+- 网关业务成功码统一为 **`code = 8`**（常见错误分段见 [业务错误码表.md](../../../../docs/业务错误码表.md)）。
 - 积分中心（`/web/agent/api/v1/points/{account,consumptions,records}`）与定时任务分页接口（`/web/agent/api/v1/schedule/{scheduled,executions}`）的列表字段名为 **`data.resultlist`**。
 
 ### 3.2 关键踩坑备忘（对照 `KB-SUITE-001.md` 具体小节核对）

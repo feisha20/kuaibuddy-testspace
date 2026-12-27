@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -104,6 +105,23 @@ class KbDoctorTest(unittest.TestCase):
             by_name = {c["name"]: c for c in report["checks"]}
             self.assertEqual(by_name["maintenance"]["status"], "blocked")
             self.assertEqual(by_name["points"]["status"], "fail")
+
+    def test_report_export_deps_check_non_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env.preprod").write_text(
+                "url=https://test-kuaibuddy.dingningtalk.com/work/chat\n"
+                "companyid=1\nusrname=u\npassword=p\n",
+                encoding="utf-8",
+            )
+            bad_browser = str(root / "missing-chrome")
+            with patch.dict(os.environ, {"KB_REPORT_BROWSER": bad_browser}, clear=False):
+                report = kb_doctor.run_doctor(root=root, env_name="preprod", offline=True)
+            self.assertTrue(report["ok"])
+            by_name = {c["name"]: c for c in report["checks"]}
+            self.assertEqual(by_name["report_browser"]["status"], "warn")
+            self.assertIn("KB_REPORT_BROWSER", by_name["report_browser"]["detail"])
+            self.assertIn(by_name["report_pillow"]["status"], ("ok", "info"))
 
     def test_self_test_suites_point_to_existing_paths(self) -> None:
         suites = self_test.build_suites(self_test.DEFAULT_ROOT, fast=False)

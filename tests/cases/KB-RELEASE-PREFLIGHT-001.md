@@ -4,7 +4,7 @@
 - **所属模块**：跨环境发版准出前置门禁（在执行 `KB-SUITE-001` 与 `KB-RELEASE-SMOKE-001` 之前运行）
 - **优先级**：P0（发版回归前必查，耗时 1～2 分钟，避免无效消耗积分与误报排障）
 - **适用环境**：测试（`test`）、预生产（`preprod`）、生产（`prod`，须获明确只读授权）
-- **关联资产**：[project.md](../../docs/project.md)、[K-010](../../docs/knowledge.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)、[K-015](../../docs/knowledge.md#k-015生产环境变更须先更新预生产再更新生产防止双环境版本倒挂与不一致)、[common-queries.md](../../.agents/skills/kb-db-query/references/common-queries.md)
+- **关联资产**：[项目说明.md](../../docs/项目说明.md)、[K-010](../../docs/已确认经验.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)、[K-015](../../docs/已确认经验.md#k-015生产环境变更须先更新预生产再更新生产防止双环境版本倒挂与不一致)、[common-queries.md](../../.agents/skills/kb-db-query/references/common-queries.md)
 
 ---
 

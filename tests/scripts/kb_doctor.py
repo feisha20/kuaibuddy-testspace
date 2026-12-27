@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,59 @@ def _check_toolchain() -> list[dict[str, str]]:
         )
     except (OSError, subprocess.TimeoutExpired):
         items.append(_item("node", "fail", "未检测到可用 node（需 >= 18）", category="toolchain"))
+    return items
+
+
+def _check_report_export_deps(root: Path) -> list[dict[str, str]]:
+    """只读检测 A4 PDF / 钉钉 PNG 报告导出所需的浏览器与 Pillow（非阻断）。"""
+    items: list[dict[str, str]] = []
+    export_mod_path = root / "templates" / "report-base" / "export_formats.py"
+    if not export_mod_path.is_file():
+        export_mod_path = DEFAULT_ROOT / "templates" / "report-base" / "export_formats.py"
+
+    if export_mod_path.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("kb_doctor_export_formats", str(export_mod_path))
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                browser = mod.find_chromium_binary()
+                if browser:
+                    items.append(
+                        _item(
+                            "report_browser",
+                            "ok",
+                            f"可用（{Path(browser).name}，支持导出 A4 PDF 与钉钉 PNG）",
+                            category="toolchain",
+                        )
+                    )
+                else:
+                    items.append(
+                        _item(
+                            "report_browser",
+                            "warn",
+                            "未检测到 Chrome/Chromium/Edge（交互 HTML 正常；导出 PDF/PNG 需安装浏览器或设置 KB_REPORT_BROWSER）",
+                            category="toolchain",
+                        )
+                    )
+        except Exception as exc:  # noqa: BLE001
+            items.append(
+                _item(
+                    "report_browser",
+                    "warn",
+                    f"浏览器探测异常（{exc}；仅影响 PDF/PNG 导出）",
+                    category="toolchain",
+                )
+            )
+    else:
+        items.append(_item("report_browser", "info", "未找到 export_formats.py，跳过浏览器检测", category="toolchain"))
+
+    if importlib.util.find_spec("PIL") is not None:
+        items.append(_item("report_pillow", "ok", "Pillow 已就绪（钉钉 PNG 高速自动裁边）", category="toolchain"))
+    else:
+        items.append(
+            _item("report_pillow", "info", "未安装 Pillow（钉钉 PNG 将自动回退标准库 / sips 裁边）", category="toolchain")
+        )
     return items
 
 
@@ -397,6 +451,7 @@ def run_doctor(
 ) -> dict[str, Any]:
     items: list[dict[str, str]] = []
     items.extend(_check_toolchain())
+    items.extend(_check_report_export_deps(root))
     if env_name:
         items.append(_check_kb_env_file(root, env_name, required=True))
     else:

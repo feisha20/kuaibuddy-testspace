@@ -110,7 +110,7 @@
 
 以下内部工程信息**严禁出现**在 `aiSummary` 与 `envConfig` 的任何字段中（一旦包含将被 `suite_helper.py check-and-render` 阻断，退出码 `1`）：
 - `KB-SUITE-001.md`
-- `docs/knowledge.md`
+- `docs/已确认经验.md`
 - `render_suite_report`
 - 任意知识条目编号（`K-\d{3,}`，如 `K-001`～`K-012`）
 - `.runtime/`

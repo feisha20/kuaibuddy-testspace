@@ -4,7 +4,7 @@
 
 - 用 `--run-id` 时，第一步按 runId 和指定时间窗筛选，第二步按命中的 traceId 补全链路。调用前确认有权读取整条链路，补全可能包含时间窗之外或未标记 runId 的记录。日志及 Markdown 分列两次计数。摘要 JSON 的 `queryScope.matchedObservationCount` 是初筛记录数，`traceObservationCount` 是补全后记录数，使用量和错误统计按补全后的记录计算。单条 trace 摘要也保留相同字段。仅查时间窗内的 session 记录时使用 `--session-id`。
 - 历史异常或已中断的 Run 不传 `--wait-root-end`。仅刚跑完自动化、还在等待异步收口时可加 `--wait-root-end 15`。
-- 核对静默工具时注意 [K-003](../../../../docs/knowledge.md#k-003静默工具调用不落库且不透出-sse排查需查-langfuseelk)。`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping` 不落 `session_short_term_memory`。
+- 核对静默工具时注意 [K-003](../../../../docs/已确认经验.md#k-003静默工具调用不落库且不透出-sse排查需查-langfuseelk)。`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping` 不落 `session_short_term_memory`。
 - 只有摘要不足且具备原文读取权限时才取 IO。输出前脱敏。若未采集用量，不根据摘要中的零值推断模型无输出。
 
 从仓库根目录运行。示例中的 `<观测组>` 按已授权目标选择 `test` 或 `prd`，其余尖括号内容替换为实值。`<证据目录>` 指本次快查目录或正式 Run 的相应子目录。

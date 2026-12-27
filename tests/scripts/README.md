@@ -9,7 +9,7 @@
 ## 已登记脚本
 
 ### [kb_doctor.py](kb_doctor.py)
-- **用途**：只读环境体检与发版预检工具（纯 Python 3.9+ 标准库，严禁输出任何密码、Token 或密钥明文）。离线模式检查 Python/Node 版本、`.env*` 字段完整性、防误配拦截（非生产文件指向生产域名直接报错）与隔离令牌缓存状态；传 `--env <test|preprod|prod>` 在线模式额外探活维护窗口、积分余额门槛、长期记忆基线、Langfuse/ELK 连通性及可选外部测试 MCP（`--check-mcp`）。生产在线探活须显式传 `--confirm-prod`。
+- **用途**：只读环境体检与发版预检工具（纯 Python 3.9+ 标准库，严禁输出任何密码、Token 或密钥明文）。离线模式检查 Python/Node 版本、双格式报告导出依赖（本机 Chrome/Chromium 与 Pillow，非阻断）、`.env*` 字段完整性、防误配拦截（非生产文件指向生产域名直接报错）与隔离令牌缓存状态；传 `--env <test|preprod|prod>` 在线模式额外探活维护窗口、积分余额门槛、长期记忆基线、Langfuse/ELK 连通性及可选外部测试 MCP（`--check-mcp`）。生产在线探活须显式传 `--confirm-prod`。
 - **常用命令**：
   ```bash
   python3 tests/scripts/kb_doctor.py --offline
@@ -30,9 +30,10 @@
 - **用途**：只读静态检查与运行态目录统计工具（绝不修改或清理 `.runtime/` 与 Git 状态），提供以下子命令：
   - `links`：检查全仓非运行态 Markdown 相对路径链接与禁用 `file://` URL；
   - `git-hygiene`：检查 `.runtime/`、`token-*.json`、真实 `.env*`（非 `.example`）或软链接是否误被 Git 追踪；
-  - `candidates`：按[知识积累流程](../../docs/knowledge-workflow.md)逐项读取各 Run 的 `artifacts/知识沉淀候选.md`，也识别 `scratch/` 下就近记录的同名文件。仅把「待确认」「待验证」列为待办，缺失、重复或未知状态单列待核实。没有标准文件时兼容旧 `result.md` 的知识候选摘要，未标状态的旧摘要保留为待关注项。不会追踪正文链接或软链接。加 `--json` 查看分状态计数、来源和行号；
+  - `report-style`：校验共享 `tokens.css` 与标准 HTML 模板的核心双色 Token 同步、暗色模式声明及零外链离线红线；
+  - `candidates`：按[知识积累流程](../../docs/知识积累流程.md)逐项读取各 Run 的 `artifacts/知识沉淀候选.md`，也识别 `scratch/` 下就近记录的同名文件。仅把「待确认」「待验证」列为待办，缺失、重复或未知状态单列待核实。没有标准文件时兼容旧 `result.md` 的知识候选摘要，未标状态的旧摘要保留为待关注项。不会追踪正文链接或软链接。加 `--json` 查看分状态计数、来源和行号；
   - `runtime-stats`：只读统计 `.runtime/` 文件数、体积与 Run 数量；
-  - `all`：全量执行四项只读检查（`links` 断链或 `git-hygiene` 违规时退出码为 `1`）。
+  - `all`：全量执行五项只读检查（`links` 断链、`git-hygiene` 违规或 `report-style` 异常时退出码为 `1`）。
 - **常用命令 & 单元测试**：
   ```bash
   PYTHONDONTWRITEBYTECODE=1 python3 tests/scripts/workspace_lint.py all
@@ -42,12 +43,12 @@
 > 业务回归执行与报告脚本已集中托管在共享技能中：
 
 ### [run_suite.py](../../.agents/skills/kb-suite-runner/scripts/run_suite.py)
-- **用途**：`KB-SUITE-001` 模块化跨环境参数化执行入口（支持 `--env test|preprod|prod`、`--cases` / `--all`、`--parallel` 自动后置串行隔离 `CASE-08`、`--nacos-yaml` 配置提取、`--dry-run` 无网络预览，以及生产 `--confirm-prod` 二次确认）。
+- **用途**：`KB-SUITE-001` 模块化跨环境参数化执行入口（支持 `--env test|preprod|prod`、`--cases` / `--all`、`--parallel` 自动后置串行隔离 `CASE-08`、`--nacos-yaml` 配置提取、`--export-a4` / `--export-dingtalk` / `--export-deliverables` 双格式导出、`--dry-run` 无网络预览，以及生产 `--confirm-prod` 二次确认）。
 
 ### [render_suite_report.py](../../.agents/skills/kb-suite-runner/scripts/render_suite_report.py)
 - **关联用例**：[KB-SUITE-001.md](../cases/KB-SUITE-001.md)（自动以该 Markdown 为单一事实源解析能力域、标准化能力标签与全部回归用例目录）
 - **固定模板**：[kb-suite-001-report.html](../../.agents/skills/kb-suite-runner/assets/kb-suite-001-report.html)
-- **用途**：解析 `--suite`（默认 `tests/cases/KB-SUITE-001.md`）并交叉校验 3.1/3.2/第 4 节自洽性，校验 `kb-suite-001-report.v1` JSON 数据（支持单个用例、多用例局部组合或全量用例；支持传多个 `--data` 合并），并将**目录数据（`#kb-suite-catalog`）**与**运行数据（`#kb-report-data`）**安全注入固定 HTML 模板生成可离线打开的单文件交互报告。
+- **用途**：解析 `--suite`（默认 `tests/cases/KB-SUITE-001.md`）并交叉校验 3.1/3.2/第 4 节自洽性，校验 `kb-suite-001-report.v1` JSON 数据（支持单个用例、多用例局部组合、全量用例与 `--compare-envs` 跨环境分栏），并将**目录数据（`#kb-suite-catalog`）**与**运行数据（`#kb-report-data`）**安全注入固定 HTML 模板生成单文件交互报告；同时支持经由 `suite_helper.py check-and-render` 统一导出 A4 正式报告（`--a4-pdf` / `--a4-html`）与钉钉执行战报截图（`--dingtalk-png` / `--dingtalk-html`）。
 - **依赖与运行环境**：仅依赖 macOS / Linux `python3`（3.9+ 标准库），无需第三方包。
 - **常用命令**：
   ```bash

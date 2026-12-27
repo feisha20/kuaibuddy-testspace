@@ -32,7 +32,7 @@ python3 -B .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --a
 | 报告数据样例 | `kb-suite-001-report.v1` 四态结构参考（非实测结果） | [kb-suite-001-report-sample.json](../../../tests/data/kb-suite-001-report-sample.json) |
 | 多环境对话 CLI 与模板 | `kb_e2e.js` 登录/对话/回读与 `plan/execution/result` 模板 | [kb-test-execution](../kb-test-execution/SKILL.md) |
 | 观测脚本 | `langfuse_fetch.py`、`local_config.py`（v2 observations 直连拉取） | [kb-bug-analyse](../kb-bug-analyse/SKILL.md) |
-| 已确认经验与错误码 | 按所选用例检索知识条目，按需查业务码和环境映射 | [knowledge.md](../../../docs/knowledge.md) / [biz-codes.md](../../../docs/biz-codes.md) / [project.md](../../../docs/project.md) |
+| 已确认经验与错误码 | 按所选用例检索知识条目，按需查业务码和环境映射 | [已确认经验.md](../../../docs/已确认经验.md) / [业务错误码表.md](../../../docs/业务错误码表.md) / [项目说明.md](../../../docs/项目说明.md) |
 
 ## 多环境配置与授权映射
 
@@ -107,7 +107,7 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 
 ### 步骤 4：整理 `result.md` 与 `artifacts/report-data.json`
 
-1. 在 `<RUN_DIR>/result.md` 中严格按「通过 / 失败 / 阻塞 / 未执行」四种互斥状态统计结果（未执行不得记为通过），分清**已证实事实**、**待验证推断**与**证据缺口**，并按 [知识积累流程](../../../docs/knowledge-workflow.md) 链接候选文件或注明「无」。
+1. 在 `<RUN_DIR>/result.md` 中严格按「通过 / 失败 / 阻塞 / 未执行」四种互斥状态统计结果（未执行不得记为通过），分清**已证实事实**、**待验证推断**与**证据缺口**，并按 [知识积累流程](../../../docs/知识积累流程.md) 链接候选文件或注明「无」。
 2. 按 [报告数据结构与外发规范](references/report-schema-and-style.md) 更新 `<RUN_DIR>/artifacts/report-data.json`：
    - 仅写入本次**实际处理过（含阻塞/失败）的用例**，模板自动补齐未执行项并计为 `not_run`；`isPlaceholderDemo` 必须为 `false`。
    - `envConfig` 固定填写 6 项配置格，不使用 `extraItems` 撑高左卡。

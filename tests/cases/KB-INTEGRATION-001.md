@@ -4,7 +4,7 @@
 - **所属支柱**：能力域专项回归（持久能力域，后续迭代新增第三方开放接口、办公渠道与外部专家集成用例直接追加至本文件）
 - **优先级**：P1（涉及 SCRM、DWS 钉钉、千锤或定时调度底层改动时必跑）
 - **适用环境**：测试环境（`.env.test`）优先；涉及外部回调、钉钉测试企业、千锤测试账号或 Redis 故障注入时须单独确认授权，**禁止在生产真实商户中写入脏流程或执行故障注入**
-- **关联资产**：[architecture.md](../../docs/architecture.md)、[biz-codes.md](../../docs/biz-codes.md)、[KB-SECURITY-001.md](KB-SECURITY-001.md)
+- **关联资产**：[系统架构.md](../../docs/系统架构.md)、[业务错误码表.md](../../docs/业务错误码表.md)、[KB-SECURITY-001.md](KB-SECURITY-001.md)
 
 ---
 
