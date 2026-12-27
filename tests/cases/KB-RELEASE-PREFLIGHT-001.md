@@ -49,6 +49,7 @@ v1.16 回归与发版过程中，大量阻塞并非新需求代码缺陷，而�
   2. 对比全局/专家内置 Skill（含 `scrm-recording-analysis`、千锤优化技能等）版本包与 `updated_at`，排除旧包覆盖或滞后。
 
 ### 检查 5：外部依赖与核心入口连通性探活
+- **一键自动化预检**：可先执行 `python3 tests/scripts/kb_doctor.py --env <test|preprod> --check-mcp`（生产须获明确授权并加 `--confirm-prod`），自动完成本机配置防误配检查、维护窗口、积分余额门槛、记忆基线、Langfuse/ELK 与测试外部 MCP 连通性只读探活，再人工补核 XXL-Job 日志。
 - **核查动作**：
   1. **运维维护窗口**：`GET /service/agent/api/v1/agent/maintenance` 明确返回 `code = 8` 且 `data.enabled === false`；
   2. **登录态与积分余额**：`kb_e2e.js login --force --json` 刷新目标环境隔离缓存成功；含生图的完整 `KB-SUITE-001` 回归要求测试账号余额 `> 150` 积分（纯核心回归 `> 20` 积分）；

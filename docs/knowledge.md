@@ -361,6 +361,21 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 - 最近核对日期：2026-12-27
 - 失效条件或复核提示：`save_image_to_library` 扩展支持沙箱本地路径或工具合并时复核
 
+## K-025：KuaiBuddy Web 工作台 ProseMirror 输入框 UI 自动化填字、加载策略与完成页脚判定
+- 类型：工具经验／测试策略
+- 验证状态：已确认（浏览器 UI 自动化实测沉淀）
+- 适用模块与版本：`ui-kuai-buddy`（`/work/chat` 工作台对话页，React 受控 ProseMirror 编辑器 `.ProseMirror[contenteditable="true"]`）及 Playwright / `ego-browser` UI 测试场景
+- 适用条件：获用户明确授权使用浏览器自动化在工作台发起单轮或多轮对话、采集页面回复与耗时/积分页脚时
+- 结论或建议：
+  1. **页面加载禁等 `networkidle`**：工作台存在长连接，`page.goto` 须用 `wait_until="domcontentloaded"` 并等待 `.ProseMirror[contenteditable="true"]` 就绪，否则易超时。
+  2. **输入框必须走真实键盘事件**：编辑器为 React 受控 ProseMirror，直接用 `.fill()` 或 `.type()` 注入 DOM 不会同步内部状态（尤其第 2 轮起会提交空内容导致轮次错位）；应点击聚焦输入框、`Control+A` / `Meta+A` + `Delete` 清空后调用 `page.keyboard.insert_text(msg)`，按 `Enter` 后核验输入框已清空。
+  3. **多轮完成判定看“新增页脚”且限定气泡作用域**：不能仅靠气泡数量 `+1`（流式占位符刚出现就会误判完成）；发送前记录既有 `已处理 X 步` 页脚数，轮询至页脚数增加且末条气泡脱离加载文案。若需点击气泡右上角菜单（如复制请求 ID），选择器必须限定在最后一条非空 assistant 气泡内部，避免误点左侧边栏的历史会话操作按钮。
+- 依据：早期 Web 端多轮 UI 自动化评测实测踩坑归档（`kuaibuddy-eval-runner` 退役前收编）
+- 关联任务／用例：[KB-RELEASE-MANUAL-001.md](../tests/cases/KB-RELEASE-MANUAL-001.md)、[K-007](#k-007ego-browser-截图保存须使用-copyfilesync-复制临时文件路径)
+- 确认人：用户确认沉淀（2026-12-27）
+- 最近核对日期：2026-12-27
+- 失效条件或复核提示：`ui-kuai-buddy` 更换聊天输入框编辑器组件或调整回合完成页脚 DOM 结构时复核
+
 ## 知识条目模板（不是已确认知识）
 
 ```markdown

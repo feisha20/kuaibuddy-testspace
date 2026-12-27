@@ -8,6 +8,24 @@
 
 ## 已登记脚本
 
+### [kb_doctor.py](kb_doctor.py)
+- **用途**：只读环境体检与发版预检工具（纯 Python 3.9+ 标准库，严禁输出任何密码、Token 或密钥明文）。离线模式检查 Python/Node 版本、`.env*` 字段完整性、防误配拦截（非生产文件指向生产域名直接报错）与隔离令牌缓存状态；传 `--env <test|preprod|prod>` 在线模式额外探活维护窗口、积分余额门槛、长期记忆基线、Langfuse/ELK 连通性及可选外部测试 MCP（`--check-mcp`）。生产在线探活须显式传 `--confirm-prod`。
+- **常用命令**：
+  ```bash
+  python3 tests/scripts/kb_doctor.py --offline
+  python3 tests/scripts/kb_doctor.py --env preprod --check-mcp
+  ```
+- **退出码**：`0` 无阻断项；`1` 存在 `fail`/`blocked`；`2` 参数错误或生产在线未传 `--confirm-prod`。
+
+### [self_test.py](self_test.py)
+- **用途**：全仓一键自检总入口，串联 `workspace_lint.py` 与全仓 6 套单元测试（`tests/scripts`、`kb-suite-runner`、`kb-bug-analyse`、`zentao-qa`、`templates/report-base` 及 Node `test_kb_e2e.js`）。
+- **常用命令**：
+  ```bash
+  python3 tests/scripts/self_test.py --fast   # 跳过 .runtime/ 大目录扫描，提交前秒级校验
+  python3 tests/scripts/self_test.py          # 含 .runtime/ 全量扫描
+  ```
+- **退出码**：`0` 全部通过；`1` 任一检查失败。
+
 ### [workspace_lint.py](workspace_lint.py)
 - **用途**：只读静态检查与运行态目录统计工具（绝不修改或清理 `.runtime/` 与 Git 状态），提供以下子命令：
   - `links`：检查全仓非运行态 Markdown 相对路径链接与禁用 `file://` URL；

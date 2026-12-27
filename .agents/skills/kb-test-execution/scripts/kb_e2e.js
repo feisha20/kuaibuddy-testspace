@@ -43,8 +43,56 @@ const WORKSPACE_ROOT = path.resolve(__dirname, '../../../..');
 // 按环境与身份隔离保存令牌，避免多环境/多账号并发互相覆盖；保留旧路径只读兼容迁移。
 const DEFAULT_TOKEN_DIR = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy');
 const LEGACY_CACHE_FILE = path.join(WORKSPACE_ROOT, '.runtime', 'cache', 'kuaibuddy-preprod', 'token.json');
-const BOOLEAN_FLAGS = new Set(['verbose', 'json', 'help', 'force', 'cache-only']);
+const BOOLEAN_FLAGS = new Set(['verbose', 'json', 'help', 'force', 'cache-only', 'confirm-prod']);
 const ALLOWED_API_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+const PROD_HOSTNAMES = new Set(['kuaibuddy.kuaishang.cn']);
+const READONLY_POST_PATHS = new Set([
+  '/web/agent/api/v1/points/account',
+  '/web/agent/api/v1/points/records',
+  '/web/agent/api/v1/sessions/list',
+  '/web/agent/api/v1/messages/list',
+  '/web/agent/api/v1/agent/user/list',
+  '/web/agent/api/v1/skill/user/list',
+  '/web/agent/api/v1/library/list',
+  '/web/agent/api/v1/library/list-by-session',
+  '/web/agent/api/v1/mcp/personal/list',
+  '/service/agent/api/v1/agent/run/active',
+]);
+
+function isProdTarget(cfg) {
+  if (!cfg) return false;
+  const label = String(cfg.envLabel || '').toLowerCase();
+  if (label === 'prod' || label === 'production') return true;
+  if (cfg.baseUrl) {
+    try {
+      return PROD_HOSTNAMES.has(new URL(cfg.baseUrl).hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isReadOnlyApiCall(method, apiPath) {
+  const upper = String(method || '').toUpperCase();
+  if (upper === 'GET') return true;
+  if (upper !== 'POST' || typeof apiPath !== 'string') return false;
+  const cleanPath = apiPath.split('?')[0].replace(/\/+$/, '') || '/';
+  return READONLY_POST_PATHS.has(cleanPath);
+}
+
+function requireProdWriteConfirmation(cfg, flags, { cmd, method, apiPath } = {}) {
+  if (!isProdTarget(cfg)) return;
+  const needsConfirm =
+    cmd === 'ask' ||
+    cmd === 'batch' ||
+    (cmd === 'api' && !isReadOnlyApiCall(method, apiPath));
+  if (needsConfirm && !(flags && flags['confirm-prod'])) {
+    throw new Error(
+      '安全拦截：目标为生产环境，执行对话或写接口必须获用户明确授权并显式传入 --confirm-prod'
+    );
+  }
+}
 
 /* ------------------------------------------------------------------ 工具函数 */
 
@@ -619,6 +667,7 @@ async function cmdApi(cfg, flags, positional) {
     die(`不支持的 HTTP 方法：${method}（仅支持 GET/POST/PUT/PATCH/DELETE）`);
   }
   requireLocalPath(apiPath);
+  requireProdWriteConfirmation(cfg, flags, { cmd: 'api', method: upper, apiPath });
   let body;
   if (flags['data-file']) {
     const raw = fs.readFileSync(flags['data-file'] === '-' ? 0 : flags['data-file'], 'utf8');
@@ -648,6 +697,7 @@ async function cmdAsk(cfg, flags, positional) {
   let prompt = positional.join(' ').trim();
   if (flags.file) prompt = fs.readFileSync(flags.file, 'utf8').trim();
   if (!prompt) die('缺少问题内容：用 ask "问题" 或 ask --file <文件>');
+  requireProdWriteConfirmation(cfg, flags, { cmd: 'ask' });
 
   const token = await login(cfg);
   const result = await chat(cfg, token, {
@@ -710,6 +760,7 @@ async function cmdBatch(cfg, flags, positional) {
       die(`第 ${idx + 1} 行不是合法 JSON`);
     }
   });
+  requireProdWriteConfirmation(cfg, flags, { cmd: 'batch' });
 
   const parent = flags.out || path.join(WORKSPACE_ROOT, '.runtime', 'scratch');
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -871,6 +922,7 @@ const USAGE = `用法：kb_e2e.js <子命令> [参数]
 配置：KB_ENV_FILE 选择 .env.test、.env.preprod 或 .env.prod
 也可完整提供 KB_URL、KB_COMPANY_ID、KB_USERNAME、KB_PASSWORD，进程变量模式支持 --url <地址>
 通用：--token-file <路径> --timeout <秒> --verbose --json
+生产保护：针对生产环境执行 ask / batch / 非只读 api 须显式加 --confirm-prod
 回归：--cache-only 只用有效的默认隔离缓存，不重登、不迁移、不允许路径覆盖；--data-file - 从标准输入读取
 `;
 
@@ -907,8 +959,11 @@ module.exports = {
   apiRequest,
   chat,
   deriveEnvLabel,
+  isProdTarget,
+  isReadOnlyApiCall,
   readTokenCache,
   requireApiSuccess,
+  requireProdWriteConfirmation,
   resolveConfig,
   resolveTokenCachePath,
   writeTokenCache,

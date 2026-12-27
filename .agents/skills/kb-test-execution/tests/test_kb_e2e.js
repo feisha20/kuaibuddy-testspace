@@ -7,8 +7,11 @@ const path = require('node:path');
 const {
   apiRequest,
   chat,
+  isProdTarget,
+  isReadOnlyApiCall,
   readTokenCache,
   requireApiSuccess,
+  requireProdWriteConfirmation,
   resolveConfig,
   resolveTokenCachePath,
   writeTokenCache,
@@ -264,4 +267,56 @@ test('批量 CLI 省略 --out 时在工作区 Runtime 隔离两次证据，同�
   const ask = run(['ask', 'test', '--expect', 'absent', '--expect', 'ok']);
   assert.equal(ask.status, 2);
   assert.equal(JSON.parse(ask.stdout).failures.length, 1);
+});
+
+test('生产环境写操作必须显式传 --confirm-prod，只读查询不受阻断', (t) => {
+  const prodByLabel = { envLabel: 'prod', baseUrl: 'https://custom-prod.example.invalid' };
+  const prodByHost = { envLabel: 'custom', baseUrl: 'https://kuaibuddy.kuaishang.cn' };
+  const preprodCfg = { envLabel: 'preprod', baseUrl: 'https://test-kuaibuddy.dingningtalk.com' };
+  const testCfg = { envLabel: 'test', baseUrl: 'https://tkf-kuaibuddy.kuaishang.cn' };
+
+  assert.equal(isProdTarget(prodByLabel), true);
+  assert.equal(isProdTarget(prodByHost), true);
+  assert.equal(isProdTarget(preprodCfg), false);
+  assert.equal(isProdTarget(testCfg), false);
+
+  assert.equal(isReadOnlyApiCall('GET', '/service/agent/api/v1/agent/maintenance'), true);
+  assert.equal(isReadOnlyApiCall('POST', '/web/agent/api/v1/points/account'), true);
+  assert.equal(isReadOnlyApiCall('POST', '/web/agent/api/v1/points/records?page=1'), true);
+  assert.equal(isReadOnlyApiCall('POST', '/web/agent/api/v1/memory/delete'), false);
+  assert.equal(isReadOnlyApiCall('DELETE', '/web/agent/api/v1/memory/1'), false);
+
+  assert.throws(() => requireProdWriteConfirmation(prodByLabel, {}, { cmd: 'ask' }), /--confirm-prod/);
+  assert.throws(() => requireProdWriteConfirmation(prodByHost, {}, { cmd: 'batch' }), /--confirm-prod/);
+  assert.throws(
+    () => requireProdWriteConfirmation(prodByHost, {}, { cmd: 'api', method: 'POST', apiPath: '/web/agent/api/v1/memory/delete' }),
+    /--confirm-prod/,
+  );
+  assert.throws(
+    () => requireProdWriteConfirmation(prodByLabel, {}, { cmd: 'api', method: 'DELETE', apiPath: '/web/agent/api/v1/x' }),
+    /--confirm-prod/,
+  );
+
+  // 只读调用与显式确认均放行
+  assert.doesNotThrow(() => requireProdWriteConfirmation(prodByHost, {}, { cmd: 'api', method: 'GET', apiPath: '/service/agent/api/v1/agent/maintenance' }));
+  assert.doesNotThrow(() => requireProdWriteConfirmation(prodByHost, {}, { cmd: 'api', method: 'POST', apiPath: '/web/agent/api/v1/points/account' }));
+  assert.doesNotThrow(() => requireProdWriteConfirmation(prodByLabel, { 'confirm-prod': true }, { cmd: 'ask' }));
+  assert.doesNotThrow(() => requireProdWriteConfirmation(preprodCfg, {}, { cmd: 'ask' }));
+
+  // 子进程 CLI 实测：未带 --confirm-prod 时拒绝执行且零网络调用
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-prod-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const envFile = path.join(root, '.env.prod');
+  fs.writeFileSync(envFile, 'url=https://kuaibuddy.kuaishang.cn\ncompanyid=1\nusrname=demo\npassword=dummy\n');
+  const mock = path.join(root, 'block-fetch.cjs');
+  fs.writeFileSync(mock, "global.fetch = async () => { throw new Error('FETCH_MUST_NOT_RUN'); };");
+  const script = require.resolve('../scripts/kb_e2e.js');
+  const proc = require('node:child_process').spawnSync(
+    process.execPath,
+    ['--require', mock, script, 'ask', '你好', '--json'],
+    { cwd: root, env: { ...process.env, KB_ENV_FILE: envFile }, encoding: 'utf8' },
+  );
+  assert.notEqual(proc.status, 0);
+  assert.match(proc.stderr, /--confirm-prod/);
+  assert.doesNotMatch(proc.stderr, /FETCH_MUST_NOT_RUN/);
 });

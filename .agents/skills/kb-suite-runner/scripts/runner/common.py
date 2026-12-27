@@ -765,6 +765,8 @@ class RunnerContext:
         cmd = ["node", str(self.kb_e2e_path), *args]
         if args[0] != "login":
             cmd.append("--cache-only")
+        if self.env == "prod" and "--confirm-prod" not in cmd:
+            cmd.append("--confirm-prod")
         proc = subprocess.run(
             cmd,
             cwd=str(self.root),

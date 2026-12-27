@@ -6,11 +6,11 @@
 
 1. 准备 Git 和 Python 3。禅道脚本需要 Python 3.9+，对话 CLI 需要 Node.js 18+。创建运行目录只用 Python 标准库。
 2. 按本次任务配置下方所需账号或工具。首次连接时核实环境、权限和数据范围。配置文件存在不代表已登录。
-3. 可先做离线检查，确认相对链接和 Git 忽略规则。无需业务账号。
+3. 可先做离线体检与静态自检，无需业务账号（根目录 [.env.example](.env.example) 已汇总禅道、三环境对话与观测配置模板）。
 
 ```bash
-python3 tests/scripts/workspace_lint.py links
-python3 tests/scripts/workspace_lint.py git-hygiene
+python3 tests/scripts/kb_doctor.py --offline
+python3 tests/scripts/self_test.py --fast
 git check-ignore -v .runtime/example.log
 ```
 
