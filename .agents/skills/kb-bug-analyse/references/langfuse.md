@@ -25,4 +25,4 @@ python3 .agents/skills/kb-bug-analyse/scripts/runid_probe.py --env "<观测组>"
 
 ## 从 Python 调用
 
-- Python 使用 `python3` 和标准库。三个脚本只在 CLI 解析参数后加载工作区根目录 `.env.observability`（由 `.gitignore` 忽略），已有进程环境变量优先，变量名见 [config.example.env](../config.example.env)。导入模块、查看 `--help` 和离线测试均不加载该文件。代码调用方按授权显式加载配置后，仍可用 `LANGFUSE_CONFIG[env]` 或 `ES_CONFIG[env]` 取对应组的配置。不得打印配置、密钥或 Authorization，也不从其他项目复制凭据或登录态。
+- Python 使用 `python3` 和标准库。三个脚本只在 CLI 解析参数后加载工作区根目录 `.env.observability`（由 `.gitignore` 忽略），已有进程环境变量优先，变量名见根目录 [.env.example](../../../../.env.example)。导入模块、查看 `--help` 和离线测试均不加载该文件。代码调用方按授权显式加载配置后，仍可用 `LANGFUSE_CONFIG[env]` 或 `ES_CONFIG[env]` 取对应组的配置。不得打印配置、密钥或 Authorization，也不从其他项目复制凭据或登录态。

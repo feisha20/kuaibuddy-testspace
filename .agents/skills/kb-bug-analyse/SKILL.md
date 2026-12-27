@@ -22,6 +22,6 @@ description: 根据 KuaiBuddy 的 runId、traceId、会话或禅道 Bug，定位
 
 ## 记录与交付
 
-三个观测脚本从仓库根目录用 `python3` 运行，按需加载本项目 `.env.observability`，进程环境变量优先，字段见[配置示例](config.example.env)。禁止输出凭据或借用其他项目登录态。
+三个观测脚本从仓库根目录用 `python3` 运行，按需加载本项目 `.env.observability`，进程环境变量优先，字段见根目录[配置总模板](../../../.env.example)。禁止输出凭据或借用其他项目登录态。
 
 快查留在 `.runtime/scratch/`，深度排障把原始证据放入当前 Run 的 `logs/` 或 `artifacts/`。记录实际标识、查询范围、时间线和证据路径，交付脱敏结论，区分已证实事实、推断与缺口。按[知识积累流程](../../../docs/knowledge-workflow.md)核对候选，不自动写入共享资产。
