@@ -19,7 +19,6 @@ if str(BASE_DIR) not in sys.path:
 import render_report as rr  # noqa: E402
 
 SUITE_TEMPLATE = REPO_ROOT / ".agents" / "skills" / "kb-suite-runner" / "assets" / "kb-suite-001-report.html"
-BADCASE_TEMPLATE = REPO_ROOT / "templates" / "badcase" / "index.html"
 TOKENS_CSS = BASE_DIR / "tokens.css"
 
 CORE_TOKENS = (
@@ -159,10 +158,9 @@ class RenderReportTest(unittest.TestCase):
             self.assertTrue(out_file.is_file())
             self.assertGreater(out_file.stat().st_size, 5000)
 
-    def test_token_parity_across_tokens_css_suite_and_badcase_templates(self) -> None:
+    def test_token_parity_across_tokens_css_and_suite_template(self) -> None:
         base_vars = _extract_css_vars(TOKENS_CSS.read_text(encoding="utf-8"))
         suite_vars = _extract_css_vars(SUITE_TEMPLATE.read_text(encoding="utf-8"))
-        badcase_vars = _extract_css_vars(BADCASE_TEMPLATE.read_text(encoding="utf-8"))
 
         for tok in CORE_TOKENS:
             self.assertIn(tok, base_vars, f"tokens.css 缺少核心 Token {tok}")
@@ -170,11 +168,6 @@ class RenderReportTest(unittest.TestCase):
                 base_vars[tok],
                 suite_vars.get(tok),
                 f"tokens.css 与 kb-suite-001-report.html 在 {tok} 不一致",
-            )
-            self.assertEqual(
-                base_vars[tok],
-                badcase_vars.get(tok),
-                f"templates/badcase/index.html 与 tokens.css 在 {tok} 不一致",
             )
 
 

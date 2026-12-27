@@ -13,10 +13,9 @@
 | 报告场景 | 必须使用的入口 | 视觉基线 | 说明 |
 |---|---|---|---|
 | `KB-SUITE-001` 核心回归 / 多 Run 合并 / 跨环境对比 | `suite_helper.py check-and-render`（底层使用 [kb-suite-001-report.html](../.agents/skills/kb-suite-runner/assets/kb-suite-001-report.html)） | KuaiBuddy 视觉基准（原源） | 含能力域矩阵、双环形图、6 格环境配置与证据校验门禁，详见 [KB-SUITE-001 报告规范](../.agents/skills/kb-suite-runner/references/report-schema-and-style.md) |
-| Badcase 案例清单（搜索筛选 + 时间线 + 复制 Bug 描述） | [templates/badcase/index.html](../templates/badcase/index.html) | 已对齐统一 Token 体系 | 支持离线导入 JSON、筛选与一键复制缺陷描述，详见 [Badcase 模板说明](../templates/badcase/README.md) |
-| **其他所有报告**：发版预检、冒烟汇总、模型横向评测、Prompt Cache / 积分 / 记忆专项、故障时间线排查、对话复盘、Antigravity 预览 Artifact | [templates/report-base/render_report.py](../templates/report-base/render_report.py)（Schema `kb-generic-report.v1`） | 共享 [tokens.css](../templates/report-base/tokens.css) | 写结构化 JSON 后一键渲染为离线单文件 HTML，自带脱敏与凭据门禁，详见 [通用模板使用说明](../templates/report-base/README.md) |
+| **其他所有报告**：发版预检、冒烟汇总、线上 Badcase 质量巡检、模型横向评测、Prompt Cache / 积分 / 记忆专项、故障时间线排查、对话复盘、Antigravity 预览 Artifact | [templates/report-base/render_report.py](../templates/report-base/render_report.py)（Schema `kb-generic-report.v1`） | 共享 [tokens.css](../templates/report-base/tokens.css) | 写结构化 JSON 后一键渲染为离线单文件 HTML，自带脱敏与凭据门禁，详见 [通用模板使用说明](../templates/report-base/README.md) |
 
-> **禁止事项**：禁止脱离上述三个入口手写自创配色（如随机渐变背景、独立绿色/紫色/赛博霓虹主题）、引入外部 CDN 字体/脚本/图表库，或在报告中硬编码仅浅色或仅深色样式。
+> **禁止事项**：禁止脱离上述两个标准渲染入口手写自创配色（如随机渐变背景、独立绿色/紫色/赛博霓虹主题）、引入外部 CDN 字体/脚本/图表库，或在报告中硬编码仅浅色或仅深色样式。
 
 ---
 
@@ -61,7 +60,7 @@
 
 1. **吸顶顶栏（`.topbar`）**：
    - 左侧：KuaiBuddy 官方单色矢量字标（`currentColor` 随主题切换）+ 分隔线 + 报告类型/标题 + 环境与状态胶囊（`.pill`）。
-   - 右侧：统一操作按钮组（按模板能力提供 `导出 JSON`、`打印 / PDF`、深浅色切换，Badcase 模板提供 `恢复示例` / `导入 JSON` / `复制 Bug 描述` / 深浅色切换）。
+   - 右侧：统一操作按钮组（按模板能力提供 `导出 JSON`、`打印 / PDF` 与深浅色切换）。
 2. **主内容容器（`.shell`）**：最大宽度 `1420px`，居中 `20px 24px 60px`，卡片垂直间距 `18px`。
 3. **结论首屏（Hero + KPI）**：
    - 首屏必须一眼给出**结论标题 + 状态胶囊 + 一句话核心摘要 + 建议/放行口径**；
@@ -93,4 +92,4 @@
 ## 5. 产物存放与防漂移门禁
 
 - **存放位置**：真实运行产出的 HTML 报告与源 JSON 一律保存在对应 `.runtime/` 目录（遵循 [AGENTS.md](../AGENTS.md#任务与执行)），严禁提交 Git；如在 Antigravity 客户端对话中向用户展示 HTML 报告，需按宿主规范同时输出可预览的 HTML Artifact。
-- **自动化防漂移校验**：[templates/report-base/test_render_report.py](../templates/report-base/test_render_report.py) 自动校验 `templates/report-base/tokens.css`、[kb-suite-001-report.html](../.agents/skills/kb-suite-runner/assets/kb-suite-001-report.html) 与 [templates/badcase/index.html](../templates/badcase/index.html) 的核心浅/深色 Token 一致性。调整配色时须同步更新三处并运行全套单测。
+- **自动化防漂移校验**：[templates/report-base/test_render_report.py](../templates/report-base/test_render_report.py) 自动校验 `templates/report-base/tokens.css` 与 [kb-suite-001-report.html](../.agents/skills/kb-suite-runner/assets/kb-suite-001-report.html) 的核心浅/深色 Token 一致性。调整配色时须同步更新两处并运行全套单测。

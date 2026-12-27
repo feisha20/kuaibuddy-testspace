@@ -2,7 +2,7 @@
 
 本目录提供工作区统一的**样式 Token 库**与**通用单文件 HTML 报告渲染器**，落实现代 Web 规范与 [KuaiBuddy HTML 报告统一规范](../../docs/html-report-standard.md)。
 
-适用于除 `KB-SUITE-001` 主回归（走 `kb-suite-runner`）和 Badcase 案例库（走 `templates/badcase/`）之外的**全部测试与排查报告**：发版预检、冒烟汇总、模型横向评测、Prompt Cache / 积分 / 记忆专项验证、线上事故时间线复盘与 Antigravity 预览 Artifact。
+适用于除 `KB-SUITE-001` 主回归（走 `kb-suite-runner`）之外的**全部测试与排查报告**：发版预检、冒烟汇总、线上 Badcase 质量巡检、模型横向评测、Prompt Cache / 积分 / 记忆专项验证、线上事故时间线复盘与 Antigravity 预览 Artifact。
 
 ## 文件说明
 

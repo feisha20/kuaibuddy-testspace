@@ -424,7 +424,6 @@ def check_report_style(root: Path) -> dict[str, Any]:
 
     targets = [
         root / "templates" / "report-base" / "report.html",
-        root / "templates" / "badcase" / "index.html",
         root / ".agents" / "skills" / "kb-suite-runner" / "assets" / "kb-suite-001-report.html",
     ]
     checked = 1  # tokens.css

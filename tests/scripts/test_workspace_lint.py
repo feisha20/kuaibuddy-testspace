@@ -191,16 +191,16 @@ class WorkspaceLintTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tokens_dir = root / "templates" / "report-base"
-            badcase_dir = root / "templates" / "badcase"
+            suite_dir = root / ".agents" / "skills" / "kb-suite-runner" / "assets"
             tokens_dir.mkdir(parents=True)
-            badcase_dir.mkdir(parents=True)
+            suite_dir.mkdir(parents=True)
             css = ":root {\n" + "\n".join(f"  {t}: #123456;" for t in wl.REPORT_CORE_TOKENS) + "\n}\n"
             (tokens_dir / "tokens.css").write_text(css, encoding="utf-8")
             (tokens_dir / "report.html").write_text(
                 '<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark"></head></html>',
                 encoding="utf-8",
             )
-            (badcase_dir / "index.html").write_text(
+            (suite_dir / "kb-suite-001-report.html").write_text(
                 f'<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark"><style>{css}</style></head></html>',
                 encoding="utf-8",
             )
@@ -209,7 +209,7 @@ class WorkspaceLintTest(unittest.TestCase):
 
             # 破坏一个 Token 并注入外链脚本应被拦截
             bad_css = css.replace("--l-brand: #123456;", "--l-brand: #164c38;")
-            (badcase_dir / "index.html").write_text(
+            (suite_dir / "kb-suite-001-report.html").write_text(
                 f'<!DOCTYPE html><html><head><meta name="color-scheme" content="light dark">'
                 f'<script src="https://cdn.example.com/x.js"></script><style>{bad_css}</style></head></html>',
                 encoding="utf-8",

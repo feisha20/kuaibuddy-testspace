@@ -18,5 +18,5 @@ description: 生产环境指定日期周期新建对话质量巡检与 Badcase �
 1. 按 [工作区规范](../../../AGENTS.md#任务与执行) 建立独立 Run（单次巡检用 `suite_helper.py init-run --env prod --summary ...` 归入 `.runtime/requests/`），记录日期范围、时区（`+08:00`）、Git 提交号与工作树状态。
 2. 按创建日期完整分页拉取会话列表，再逐会话完整分页拉取消息明细，**先脱敏落盘到当前 Run 的 `logs/` 或 `artifacts/`，再做分析**。
 3. 逐会话核对用户目标、assistant 回复与工具证据，记录 `sessionId`、消息标识与 `runId`。
-4. 在 `result.md` 中区分已证实事实、待验证推断与缺失证据，按「通过 / 失败 / 阻塞 / 未执行」汇总；如需输出交互式 HTML Badcase 报告，遵循 [HTML 报告规范](../../../docs/html-report-standard.md) 使用 [Badcase 模板](../../../templates/badcase/README.md)。
+4. 在 `result.md` 中区分已证实事实、待验证推断与缺失证据，按「通过 / 失败 / 阻塞 / 未执行」汇总；如需输出离线 HTML Badcase 报告，遵循 [HTML 报告规范](../../../docs/html-report-standard.md) 使用 [通用报告渲染器](../../../templates/report-base/README.md)（`reportType: "质量分析"`）。
 5. 不自动创建禅道缺陷，不启动浏览器，不提交或推送 Git。

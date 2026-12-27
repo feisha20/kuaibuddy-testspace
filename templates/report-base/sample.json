@@ -178,7 +178,7 @@
       "type": "list",
       "ordered": true,
       "items": [
-        { "lead": "按场景选模板", "text": "KB-SUITE-001 用专属面板，Badcase 用案例库模板，其余一律用本通用渲染器。" },
+        { "lead": "按场景选模板", "text": "KB-SUITE-001 用专属面板，其余测试、Badcase 巡检与排查报告一律用本通用渲染器。" },
         { "lead": "数据驱动渲染", "text": "只维护结构化 JSON，不手写散落的页面内联 CSS。" }
       ]
     }
