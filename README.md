@@ -39,7 +39,7 @@ git check-ignore -v .runtime/example.log
 
 ## 创建运行目录
 
-通常交给 Agent 按[任务与执行](AGENTS.md#任务与执行)处理。只读快查直接留在 `.runtime/scratch/`。需要手动初始化正式 Run 时，从根目录选择一条命令。初始化只建本机记录，不连接业务环境。
+通常交给 Agent 按[任务与执行](AGENTS.md#任务与执行)自动分流：日常问答与轻量只读查询默认 **L0 零落盘直答**；大报文离线解析暂存 `.runtime/scratch/`；发起真实测试执行或交付正式报告才初始化独立 Run（只建本机记录，不连接业务环境）：
 
 ```bash
 # 单次专项，保存到 .runtime/requests/
