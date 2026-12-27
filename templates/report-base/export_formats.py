@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""KuaiBuddy 多格式报告导出引擎（A4 纸正式测试报告 + 钉钉执行简报截图）。
+"""KuaiBuddy 多格式报告导出引擎（商务权威风：A4 纸正式测试报告 + 钉钉执行战报截图）。
 
 纯 Python 3.9+ 标准库顶层导入，浏览器与 Pillow 均为按需探测/惰性导入：
 1. A4 纸正式测试报告（`--a4-html` / `--a4-pdf`）：
-   - 210mm × 297mm A4 纵向版心（182mm 净宽），带原生 `@page` 页眉/页脚/页码；
-   - 包含受控档案文头、核心结论与三栏评审签核栏、环境基线、完整明细表及事实边界；
+   - 210mm × 297mm A4 纵向版心（182mm 净宽），顶部深蓝双色饰带 + 原生 `@page` 页眉/页脚/页码；
+   - 印刷三线表（Booktabs）、一体化横通 KPI 统计带、紧凑参数表、用例防跨页劈裂与文末正式签核；
    - 屏幕预览呈实体白纸效果，打印/无头导出 PDF 自动隐藏工具栏与阴影。
 2. 钉钉执行结果摘要长图（`--dingtalk-html` / `--dingtalk-png`）：
-   - 720px 逻辑宽 × `@2x` Retina 渲染 = 1440px 物理像素宽，专为钉钉桌面/手机免缩放阅读优化；
+   - 720px 逻辑宽 × `@2x` Retina 渲染 = 1440px 物理像素宽，深色商务品牌头图 + SVG 环形通过率仪表；
    - 哨兵底色 `rgb(1, 254, 2)` 自动精确裁切底部视口空白，超长内容自动扩容视口重截。
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import importlib.util
+import math
 import os
 from pathlib import Path
 import re
@@ -121,6 +122,52 @@ def _extract_brand_svg(template_path: Path = DEFAULT_GENERIC_TEMPLATE) -> str:
 def _pill(text: str, tone: str = "neutral") -> str:
     safe_tone = tone if tone in ("brand", "ok", "fail", "block", "neutral", "notrun") else "neutral"
     return f'<span class="pill pill-{safe_tone}">{_esc(text)}</span>'
+
+
+def _render_sec_heading(num: int, title: str, right_html: str = "") -> str:
+    num_str = f"{num:02d}"
+    right = f'<span class="a4-h2-meta">{right_html}</span>' if right_html else ""
+    return (
+        f'<h2 class="a4-h2">'
+        f'<span class="a4-h2-main"><span class="a4-sec-num">{num_str}</span><span>{_esc(title)}</span></span>'
+        f"{right}</h2>"
+    )
+
+
+def _render_ring_svg(percent: float | None, tone: str, label: str = "执行通过率") -> str:
+    """生成内联 SVG 环形通过率仪表（88×88，零外部依赖）。"""
+    radius = 35.0
+    circumference = 2.0 * math.pi * radius
+    color_map = {
+        "ok": "#16a34a",
+        "fail": "#dc2626",
+        "block": "#d97706",
+        "brand": "#007cef",
+        "neutral": "#334155",
+        "notrun": "#94a3b8",
+    }
+    stroke = color_map.get(tone, "#007cef")
+    if percent is None:
+        pct_clamped = 0.0
+        val_txt = "—"
+    else:
+        pct_clamped = max(0.0, min(100.0, float(percent)))
+        val_txt = "100%" if pct_clamped >= 99.95 else f"{pct_clamped:.1f}%"
+    dash_offset = circumference * (1.0 - pct_clamped / 100.0)
+    return (
+        '<div class="dt-ring-box">'
+        '<svg class="dt-ring-svg" width="88" height="88" viewBox="0 0 88 88" aria-hidden="true">'
+        '<circle cx="44" cy="44" r="35" fill="none" stroke="#e2e8f0" stroke-width="8" />'
+        f'<circle cx="44" cy="44" r="35" fill="none" stroke="{stroke}" stroke-width="8" '
+        f'stroke-linecap="round" stroke-dasharray="{circumference:.2f}" stroke-dashoffset="{dash_offset:.2f}" '
+        'transform="rotate(-90 44 44)" />'
+        f'<text x="44" y="42" text-anchor="middle" dominant-baseline="central" '
+        f'font-size="16.5" font-weight="800" fill="#0f172a" '
+        f'font-family="PingFang SC, -apple-system, sans-serif">{_esc(val_txt)}</text>'
+        f'<text x="44" y="57" text-anchor="middle" font-size="8.8" font-weight="600" fill="#64748b" '
+        f'font-family="PingFang SC, -apple-system, sans-serif">{_esc(label)}</text>'
+        '</svg></div>'
+    )
 
 
 # =====================================================================
@@ -282,7 +329,6 @@ def _detect_content_height_stdlib(png_bytes: bytes) -> tuple[int, int, int] | No
     bottom = 0
     for y in range(height - 1, -1, -1):
         row = rows[y]
-        # 采样步长加速扫描（每 4px 检一次足以命中卡片主体）
         hit = False
         for x in range(0, width, 4):
             i = x * bpp
@@ -324,7 +370,6 @@ def _crop_png_bottom(src_png: Path, dst_png: Path) -> tuple[tuple[int, int], tup
         raw_w, raw_h = rgb.size
         bg = Image.new("RGB", rgb.size, SENTINEL_RGB)
         diff = ImageChops.difference(rgb, bg)
-        # 容忍浏览器亚像素抗锯齿引起的细微色差
         mask = diff.convert("L").point(lambda v: 255 if v > SENTINEL_TOLERANCE else 0)
         bbox = mask.getbbox()
         crop_h = bbox[3] if bbox else raw_h
@@ -386,7 +431,6 @@ def export_dingtalk_png(
 
             raw_size, cropped_size = _crop_png_bottom(raw_png, out_png)
             final_size = cropped_size
-            # 若内容未触底说明已完整截到卡片底边，否则扩容视口重截一次
             if raw_size[1] == 0 or cropped_size[1] < raw_size[1] - 8:
                 break
 
@@ -394,92 +438,95 @@ def export_dingtalk_png(
 
 
 # =====================================================================
-# 共享样式：A4 正式测试报告 CSS + 钉钉简报卡片 CSS（严格对齐 tokens.css）
+# 共享样式：商务权威风 A4 正式报告 CSS + 深色头图钉钉战报 CSS
 # =====================================================================
 
 _A4_CSS = """
     :root {
       color-scheme: light;
-      --kb-bg: #eef1f5;
-      --kb-bg-subtle: #f4f5f7;
+      --navy: #0f172a;
+      --navy-soft: #1e293b;
+      --kb-bg: #e7ecf2;
+      --kb-bg-subtle: #f4f6f9;
       --kb-surface: #ffffff;
       --kb-surface-muted: #f8fafc;
-      --kb-text-strong: #172033;
-      --kb-text: #344155;
-      --kb-text-sec: #667085;
-      --kb-text-muted: #778398;
-      --kb-border: #dce3ec;
-      --kb-border-strong: #c2cddb;
+      --kb-text-strong: #0f172a;
+      --kb-text: #334155;
+      --kb-text-sec: #5b6779;
+      --kb-text-muted: #7b8798;
+      --kb-border: #e2e8f0;
+      --kb-border-strong: #cbd5e1;
       --kb-brand: #007cef;
-      --kb-brand-soft: rgba(0, 124, 239, 0.08);
-      --kb-brand-border: rgba(0, 124, 239, 0.28);
+      --kb-brand-soft: #eff6ff;
+      --kb-brand-border: #bfdbfe;
       --kb-ok: #15803d;
-      --kb-ok-bg: #ecfdf3;
-      --kb-ok-border: #bbf7d0;
-      --kb-fail: #c83232;
-      --kb-fail-bg: #fff1f0;
-      --kb-fail-border: #fecaca;
+      --kb-ok-bg: #f0fdf4;
+      --kb-ok-border: #86efac;
+      --kb-fail: #b91c1c;
+      --kb-fail-bg: #fef2f2;
+      --kb-fail-border: #fca5a5;
       --kb-block: #b45309;
       --kb-block-bg: #fffbeb;
-      --kb-block-border: #f6d58a;
+      --kb-block-border: #fcd34d;
       --kb-notrun: #64748b;
       --kb-notrun-bg: #f1f5f9;
       --kb-notrun-border: #cbd5e1;
       --kb-font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       --kb-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --kb-radius-sm: 4px;
-      --kb-radius-md: 8px;
-      --kb-radius-lg: 10px;
     }
 
     @page {
       size: A4 portrait;
-      margin: 15mm 14mm 16mm 14mm;
+      margin: 14mm 14mm 15mm 14mm;
       @top-left {
         content: "KuaiBuddy 正式测试报告";
         font-family: "PingFang SC", -apple-system, sans-serif;
-        font-size: 7.5pt;
-        color: #667085;
-        border-bottom: 0.5pt solid #dce3ec;
-        padding-bottom: 2mm;
+        font-size: 7.2pt;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        color: #5b6779;
+        border-bottom: 0.6pt solid #cbd5e1;
+        padding-bottom: 1.8mm;
         margin-bottom: 3mm;
       }
       @top-center {
         content: "";
-        border-bottom: 0.5pt solid #dce3ec;
-        padding-bottom: 2mm;
+        border-bottom: 0.6pt solid #cbd5e1;
+        padding-bottom: 1.8mm;
         margin-bottom: 3mm;
       }
       @top-right {
         content: "__KB_A4_HEADER_RIGHT__";
         font-family: "PingFang SC", -apple-system, sans-serif;
-        font-size: 7.5pt;
-        color: #667085;
-        border-bottom: 0.5pt solid #dce3ec;
-        padding-bottom: 2mm;
+        font-size: 7.2pt;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        color: #5b6779;
+        border-bottom: 0.6pt solid #cbd5e1;
+        padding-bottom: 1.8mm;
         margin-bottom: 3mm;
       }
       @bottom-left {
         content: "时间口径：北京时间 (+08:00) · 离线归档受控副本";
         font-family: "PingFang SC", -apple-system, sans-serif;
-        font-size: 7.5pt;
-        color: #778398;
-        border-top: 0.5pt solid #dce3ec;
-        padding-top: 2mm;
+        font-size: 7.2pt;
+        color: #7b8798;
+        border-top: 0.6pt solid #cbd5e1;
+        padding-top: 1.8mm;
       }
       @bottom-center {
         content: "";
-        border-top: 0.5pt solid #dce3ec;
-        padding-top: 2mm;
+        border-top: 0.6pt solid #cbd5e1;
+        padding-top: 1.8mm;
       }
       @bottom-right {
         content: "第 " counter(page) " / " counter(pages) " 页";
         font-family: "PingFang SC", -apple-system, sans-serif;
-        font-size: 7.5pt;
-        color: #344155;
-        font-weight: 600;
-        border-top: 0.5pt solid #dce3ec;
-        padding-top: 2mm;
+        font-size: 7.2pt;
+        color: #0f172a;
+        font-weight: 700;
+        border-top: 0.6pt solid #cbd5e1;
+        padding-top: 1.8mm;
       }
     }
 
@@ -490,8 +537,8 @@ _A4_CSS = """
       background: var(--kb-bg);
       color: var(--kb-text);
       font-family: var(--kb-font-sans);
-      font-size: 9.5pt;
-      line-height: 1.5;
+      font-size: 8.8pt;
+      line-height: 1.48;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
@@ -506,13 +553,13 @@ _A4_CSS = """
       justify-content: space-between;
       gap: 12px;
       padding: 10px 20px;
-      background: #172033;
-      color: #ffffff;
+      background: var(--navy);
+      color: #f8fafc;
       font-size: 13px;
     }
     .preview-toolbar .btn-print {
       border: 0;
-      border-radius: 6px;
+      border-radius: 5px;
       padding: 6px 14px;
       font: inherit;
       font-weight: 600;
@@ -527,10 +574,10 @@ _A4_CSS = """
       width: 210mm;
       min-height: 297mm;
       margin: 18px auto 32px;
-      padding: 15mm 14mm 16mm;
+      padding: 12mm 14mm 15mm;
       background: #ffffff;
-      box-shadow: 0 8px 30px rgba(15, 23, 42, 0.14);
-      border-radius: 3px;
+      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.16);
+      border-radius: 2px;
     }
 
     .mono { font-family: var(--kb-font-mono); }
@@ -539,127 +586,175 @@ _A4_CSS = """
     .align-right { text-align: right; }
     .align-center { text-align: center; }
 
-    /* 正式文头 */
+    /* 页顶双色权威饰带 */
+    .masthead-bar {
+      height: 3pt;
+      width: 100%;
+      background: linear-gradient(90deg, #0f172a 0%, #0f172a 68%, #007cef 68%, #007cef 100%);
+      margin-bottom: 11px;
+    }
+
+    /* 正式受控文头 */
     .doc-header {
-      border-bottom: 2px solid var(--kb-text-strong);
       padding-bottom: 10px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
+      align-items: flex-end;
       gap: 14px;
     }
     .doc-brand-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      color: var(--kb-text-strong);
-      margin-bottom: 6px;
+      color: var(--navy);
+      margin-bottom: 5px;
     }
     .doc-brand-divider {
       width: 1px;
-      height: 13px;
+      height: 12px;
       background: var(--kb-border-strong);
     }
     .doc-kicker {
-      font-size: 8.5pt;
+      font-size: 7.6pt;
       font-weight: 700;
       color: var(--kb-brand);
-      letter-spacing: 0.04em;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
     }
     .doc-title {
       margin: 0;
       font-size: 16.5pt;
-      line-height: 1.28;
+      line-height: 1.24;
       font-weight: 800;
-      color: var(--kb-text-strong);
+      color: var(--navy);
+      letter-spacing: -0.015em;
     }
     .doc-subtitle {
       margin: 3px 0 0;
-      font-size: 9pt;
+      font-size: 8.3pt;
       color: var(--kb-text-sec);
     }
+
+    /* 双线正式定级印章 */
     .verdict-stamp {
       flex-shrink: 0;
       min-width: 96px;
       text-align: center;
-      padding: 7px 12px;
-      border-radius: 6px;
-      border: 1.5px solid var(--kb-border-strong);
-      background: var(--kb-bg-subtle);
-      color: var(--kb-text-strong);
+      padding: 6px 12px;
+      border: 1.4pt double #334155;
+      background: #f8fafc;
+      color: #334155;
     }
     .verdict-stamp.tone-ok { border-color: var(--kb-ok); background: var(--kb-ok-bg); color: var(--kb-ok); }
     .verdict-stamp.tone-fail { border-color: var(--kb-fail); background: var(--kb-fail-bg); color: var(--kb-fail); }
     .verdict-stamp.tone-block { border-color: var(--kb-block); background: var(--kb-block-bg); color: var(--kb-block); }
     .verdict-stamp.tone-brand { border-color: var(--kb-brand); background: var(--kb-brand-soft); color: var(--kb-brand); }
-    .verdict-stamp-label { font-size: 7.5pt; opacity: 0.85; display: block; }
-    .verdict-stamp-value { font-size: 12pt; font-weight: 800; display: block; margin-top: 1px; }
+    .verdict-stamp-label {
+      display: block;
+      font-size: 6.6pt;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      opacity: 0.85;
+      border-bottom: 0.5pt solid currentColor;
+      padding-bottom: 2px;
+      margin-bottom: 2px;
+    }
+    .verdict-stamp-value {
+      display: block;
+      font-size: 11pt;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
 
-    /* 元数据网格表 */
+    /* 受控档案表（无左右外框，上下深线） */
     table.meta-table {
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 14px;
-      font-size: 8.3pt;
+      margin-bottom: 12px;
+      font-size: 7.7pt;
       table-layout: fixed;
+      border-top: 1.1pt solid var(--navy);
+      border-bottom: 1.1pt solid var(--navy);
     }
     table.meta-table th, table.meta-table td {
-      border: 0.75pt solid var(--kb-border);
-      padding: 5px 7px;
-      vertical-align: top;
+      border-bottom: 0.5pt solid var(--kb-border);
+      padding: 4px 7px;
+      vertical-align: middle;
       overflow-wrap: anywhere;
     }
+    table.meta-table tr:last-child th, table.meta-table tr:last-child td { border-bottom: 0; }
     table.meta-table th {
-      width: 14%;
-      background: var(--kb-bg-subtle);
+      width: 13%;
+      background: #f6f8fb;
       color: var(--kb-text-sec);
       font-weight: 700;
       text-align: left;
+      letter-spacing: 0.02em;
     }
     table.meta-table td {
-      width: 36%;
+      width: 37%;
       color: var(--kb-text-strong);
+      background: #ffffff;
     }
 
-    /* 章节标题 */
-    .a4-section { margin-top: 14px; }
+    /* 章节标题（编号角标 + 底部细线） */
+    .a4-section { margin-top: 12px; }
     .a4-h2 {
       margin: 0 0 7px;
-      padding: 4px 0 4px 9px;
-      border-left: 3px solid var(--kb-brand);
-      border-bottom: 0.75pt solid var(--kb-border);
-      font-size: 11.2pt;
+      padding-bottom: 4px;
+      border-bottom: 1pt solid var(--kb-border-strong);
+      font-size: 10.6pt;
       font-weight: 800;
-      color: var(--kb-text-strong);
+      color: var(--navy);
       display: flex;
-      align-items: center;
+      align-items: baseline;
       justify-content: space-between;
       gap: 8px;
       break-after: avoid;
       page-break-after: avoid;
     }
+    .a4-h2-main { display: inline-flex; align-items: center; gap: 7px; }
+    .a4-sec-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--kb-font-mono);
+      font-size: 7.8pt;
+      font-weight: 800;
+      line-height: 1;
+      color: #ffffff;
+      background: var(--navy);
+      padding: 2.5px 5.5px;
+      border-radius: 2px;
+      letter-spacing: 0.04em;
+    }
+    .a4-h2-meta {
+      font-size: 7.4pt;
+      font-weight: 500;
+      color: var(--kb-text-sec);
+    }
     .a4-h3 {
-      margin: 10px 0 5px;
-      font-size: 9.5pt;
+      margin: 8px 0 4px;
+      font-size: 8.8pt;
       font-weight: 700;
-      color: var(--kb-text-strong);
+      color: var(--navy-soft);
       break-after: avoid;
       page-break-after: avoid;
     }
     .section-desc {
-      margin: 0 0 6px;
-      font-size: 8.4pt;
+      margin: 0 0 5px;
+      font-size: 7.8pt;
       color: var(--kb-text-sec);
     }
 
-    /* 状态胶囊 */
+    /* 克制的商务状态胶囊 */
     .pill {
       display: inline-flex;
       align-items: center;
-      padding: 1px 7px;
-      border-radius: 999px;
-      font-size: 7.5pt;
+      padding: 0.5px 6px;
+      border-radius: 3px;
+      font-size: 7.1pt;
       font-weight: 700;
       border: 0.6pt solid var(--kb-notrun-border);
       background: var(--kb-notrun-bg);
@@ -673,282 +768,398 @@ _A4_CSS = """
     .pill-brand { background: var(--kb-brand-soft); color: var(--kb-brand); border-color: var(--kb-brand-border); }
     .pill-neutral, .pill-notrun { background: var(--kb-notrun-bg); color: var(--kb-notrun); border-color: var(--kb-notrun-border); }
 
-    /* 结论框与 KPI 条 */
+    /* 摘要定性条（左侧 3pt 竖线，无外框重感） */
     .summary-box {
-      padding: 9px 11px;
-      border-radius: 6px;
-      border: 0.75pt solid var(--kb-border-strong);
-      background: var(--kb-surface-muted);
-      margin-bottom: 9px;
+      padding: 8px 11px;
+      border-left: 3pt solid #334155;
+      background: #f8fafc;
+      margin-bottom: 8px;
       break-inside: avoid;
     }
-    .summary-box.tone-ok { background: var(--kb-ok-bg); border-color: var(--kb-ok-border); }
-    .summary-box.tone-fail { background: var(--kb-fail-bg); border-color: var(--kb-fail-border); }
-    .summary-box.tone-block { background: var(--kb-block-bg); border-color: var(--kb-block-border); }
-    .summary-box.tone-brand { background: var(--kb-brand-soft); border-color: var(--kb-brand-border); }
+    .summary-box.tone-ok { border-left-color: var(--kb-ok); background: #f4fbf6; }
+    .summary-box.tone-fail { border-left-color: var(--kb-fail); background: #fef5f5; }
+    .summary-box.tone-block { border-left-color: var(--kb-block); background: #fffbf0; }
+    .summary-box.tone-brand { border-left-color: var(--kb-brand); background: #f4f8ff; }
     .summary-headline {
       margin: 0;
-      font-size: 9.8pt;
-      font-weight: 700;
-      color: var(--kb-text-strong);
+      font-size: 9.4pt;
+      font-weight: 800;
+      color: var(--navy);
     }
     .summary-list {
-      margin: 5px 0 0;
-      padding-left: 16px;
-      font-size: 8.6pt;
+      margin: 4px 0 0;
+      padding-left: 15px;
+      font-size: 8pt;
       color: var(--kb-text);
     }
-    .summary-list li { margin-bottom: 2px; overflow-wrap: anywhere; }
+    .summary-list li { margin-bottom: 1.5px; overflow-wrap: anywhere; }
     .summary-rec {
-      margin-top: 6px;
-      padding-top: 5px;
-      border-top: 0.5pt dashed var(--kb-border-strong);
-      font-size: 8.5pt;
-      color: var(--kb-text-strong);
+      margin-top: 5px;
+      padding-top: 4px;
+      border-top: 0.5pt solid rgba(15, 23, 42, 0.12);
+      font-size: 7.9pt;
+      color: var(--navy-soft);
     }
 
-    .kpi-grid {
+    /* 一体化横通 KPI 统计带 */
+    .kpi-strip {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 7px;
-      margin-bottom: 9px;
+      border-top: 0.9pt solid var(--navy);
+      border-bottom: 0.9pt solid var(--kb-border-strong);
+      background: #fbfcfd;
+      margin-bottom: 7px;
       break-inside: avoid;
     }
-    .kpi-card {
-      padding: 7px 9px;
-      border: 0.75pt solid var(--kb-border);
-      border-radius: 6px;
-      background: #ffffff;
-      border-top: 2.5px solid var(--kb-brand);
-      break-inside: avoid;
+    .kpi-strip.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-strip.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kpi-cell {
+      padding: 7px 10px;
+      border-right: 0.6pt solid var(--kb-border);
+      min-width: 0;
     }
-    .kpi-card.tone-ok { border-top-color: var(--kb-ok); }
-    .kpi-card.tone-fail { border-top-color: var(--kb-fail); }
-    .kpi-card.tone-block { border-top-color: var(--kb-block); }
-    .kpi-card.tone-neutral, .kpi-card.tone-notrun { border-top-color: var(--kb-notrun); }
-    .kpi-label { font-size: 7.4pt; color: var(--kb-text-sec); font-weight: 600; }
-    .kpi-value { font-size: 13pt; font-weight: 800; color: var(--kb-text-strong); margin: 2px 0 1px; line-height: 1.2; }
-    .kpi-sub { font-size: 7.2pt; color: var(--kb-text-muted); }
+    .kpi-cell:last-child { border-right: 0; }
+    .kpi-label {
+      font-size: 6.9pt;
+      font-weight: 700;
+      color: var(--kb-text-sec);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .kpi-value {
+      font-size: 14.5pt;
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.22;
+      margin: 2px 0 1px;
+    }
+    .kpi-value.tone-ok { color: var(--kb-ok); }
+    .kpi-value.tone-fail { color: var(--kb-fail); }
+    .kpi-value.tone-block { color: var(--kb-block); }
+    .kpi-value.tone-brand { color: var(--kb-brand); }
+    .kpi-sub { font-size: 7pt; color: var(--kb-text-muted); }
 
-    /* 四态比例条 */
+    /* 语义色分列四态统计 */
+    .state-split {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin: 3px 0 1px;
+    }
+    .state-chip { font-size: 7.4pt; color: var(--kb-text-sec); white-space: nowrap; }
+    .state-chip strong { font-size: 12.5pt; font-weight: 800; margin-right: 2px; font-variant-numeric: tabular-nums; }
+    .state-chip.ok strong { color: var(--kb-ok); }
+    .state-chip.fail strong { color: var(--kb-fail); }
+    .state-chip.block strong { color: var(--kb-block); }
+    .state-chip.notrun strong { color: var(--kb-notrun); }
+
+    /* 精致四态比例条 */
+    .dist-bar-wrap { margin-bottom: 6px; break-inside: avoid; }
     .dist-bar {
       display: flex;
-      height: 8px;
+      height: 5.5px;
       border-radius: 999px;
       overflow: hidden;
-      background: var(--kb-notrun-bg);
-      margin-bottom: 9px;
+      background: #e2e8f0;
     }
-    .dist-seg.ok { background: var(--kb-ok); }
-    .dist-seg.fail { background: var(--kb-fail); }
-    .dist-seg.block { background: var(--kb-block); }
+    .dist-seg.ok { background: #16a34a; }
+    .dist-seg.fail { background: #dc2626; }
+    .dist-seg.block { background: #d97706; }
     .dist-seg.notrun { background: #cbd5e1; }
+    .dist-legend-line {
+      display: flex;
+      gap: 12px;
+      margin-top: 3px;
+      font-size: 7pt;
+      color: var(--kb-text-sec);
+    }
+    .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 3px; vertical-align: middle; }
+    .dot.ok { background: #16a34a; }
+    .dot.fail { background: #dc2626; }
+    .dot.block { background: #d97706; }
+    .dot.notrun { background: #94a3b8; }
 
-    /* 三栏正式签核栏 */
-    table.sign-table {
+    /* 紧凑印刷参数表（替代高耗纸圆角灰卡片） */
+    table.kv-table {
       width: 100%;
       border-collapse: collapse;
-      margin-top: 8px;
-      font-size: 8.2pt;
+      border-top: 0.9pt solid var(--navy);
+      border-bottom: 0.9pt solid var(--navy);
+      font-size: 7.7pt;
+      table-layout: fixed;
+      margin-bottom: 4px;
       break-inside: avoid;
     }
-    table.sign-table th, table.sign-table td {
-      border: 0.75pt solid var(--kb-border);
-      padding: 6px 8px;
-      text-align: left;
+    table.kv-table th, table.kv-table td {
+      border-bottom: 0.5pt solid var(--kb-border);
+      padding: 4px 7px;
+      vertical-align: top;
+      overflow-wrap: anywhere;
     }
-    table.sign-table th {
-      background: var(--kb-bg-subtle);
+    table.kv-table tr:last-child th, table.kv-table tr:last-child td { border-bottom: 0; }
+    table.kv-table th {
+      width: 16%;
+      background: #f6f8fb;
       color: var(--kb-text-sec);
       font-weight: 700;
-      width: 33.33%;
+      text-align: left;
     }
-    table.sign-table td {
-      height: 36px;
-      vertical-align: bottom;
-      color: var(--kb-text-muted);
+    table.kv-table td {
+      width: 34%;
+      color: var(--navy);
+      background: #ffffff;
     }
+    table.kv-table td.tone-brand { color: var(--kb-brand); font-weight: 700; }
+    table.kv-table td.tone-ok { color: var(--kb-ok); font-weight: 700; }
+    table.kv-table td.tone-fail { color: var(--kb-fail); font-weight: 700; }
+    table.kv-table td.tone-block { color: var(--kb-block); font-weight: 700; }
 
-    /* 通用与明细数据表 */
-    .table-wrapper { width: 100%; overflow: visible; margin-bottom: 8px; }
+    /* 权威印刷三线表（Booktabs Style，无竖线） */
+    .table-wrapper { width: 100%; overflow: visible; margin-bottom: 6px; }
     table.kb-table, table.a4-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 8pt;
-      line-height: 1.4;
-      margin-bottom: 8px;
+      font-size: 7.6pt;
+      line-height: 1.38;
+      margin-bottom: 6px;
+      border-top: 1.2pt solid var(--navy);
+      border-bottom: 1pt solid var(--navy);
     }
     table.kb-table caption, table.a4-table caption { display: none; }
     table.kb-table thead, table.a4-table thead { display: table-header-group; }
     table.kb-table tr, table.a4-table tr { break-inside: avoid; page-break-inside: avoid; }
     table.kb-table th, table.kb-table td,
     table.a4-table th, table.a4-table td {
-      border: 0.6pt solid var(--kb-border);
-      padding: 4.5px 6px;
+      border-bottom: 0.45pt solid var(--kb-border);
+      padding: 4px 6px;
       text-align: left;
       vertical-align: top;
       overflow-wrap: anywhere;
       word-break: break-word;
     }
+    table.kb-table tbody tr:last-child th, table.kb-table tbody tr:last-child td,
+    table.a4-table tbody tr:last-child th, table.a4-table tbody tr:last-child td { border-bottom: 0; }
     table.kb-table thead th, table.a4-table thead th {
-      background: var(--kb-bg-subtle);
-      color: var(--kb-text-strong);
+      background: #f4f6f9;
+      color: var(--navy);
       font-weight: 700;
-      font-size: 7.7pt;
+      font-size: 7.3pt;
       white-space: nowrap;
+      border-bottom: 0.8pt solid #94a3b8;
     }
     table.kb-table tbody th, table.a4-table tbody th {
-      font-weight: 600;
-      color: var(--kb-text-strong);
+      font-weight: 700;
+      color: var(--navy);
       background: #ffffff;
     }
     table.kb-table tr.row-ok td, table.kb-table tr.row-ok th,
-    table.a4-table tr.row-ok td, table.a4-table tr.row-ok th { background: #f4fbf6; }
+    table.a4-table tr.row-ok td, table.a4-table tr.row-ok th { background: #fbfefc; }
     table.kb-table tr.row-fail td, table.kb-table tr.row-fail th,
-    table.a4-table tr.row-fail td, table.a4-table tr.row-fail th { background: #fff6f5; }
+    table.a4-table tr.row-fail td, table.a4-table tr.row-fail th { background: #fff7f7; }
+    table.kb-table tr.row-fail th:first-child, table.a4-table tr.row-fail th:first-child { box-shadow: inset 2.5pt 0 0 #dc2626; }
     table.kb-table tr.row-block td, table.kb-table tr.row-block th,
-    table.a4-table tr.row-block td, table.a4-table tr.row-block th { background: #fffcf2; }
+    table.a4-table tr.row-block td, table.a4-table tr.row-block th { background: #fffcf3; }
+    table.kb-table tr.row-block th:first-child, table.a4-table tr.row-block th:first-child { box-shadow: inset 2.5pt 0 0 #d97706; }
 
-    /* 通用积木块 A4 适配 */
-    .kv-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-      margin-bottom: 6px;
-    }
-    .kv-item {
-      border: 0.6pt solid var(--kb-border);
-      border-radius: 5px;
-      padding: 5px 8px;
-      background: var(--kb-surface-muted);
-      break-inside: avoid;
-    }
-    .kv-label { font-size: 7.3pt; color: var(--kb-text-sec); }
-    .kv-value { font-size: 8.6pt; font-weight: 600; color: var(--kb-text-strong); overflow-wrap: anywhere; }
-    .kv-value.tone-brand { color: var(--kb-brand); }
-    .kv-value.tone-ok { color: var(--kb-ok); }
-    .kv-value.tone-fail { color: var(--kb-fail); }
-    .kv-value.tone-block { color: var(--kb-block); }
+    .a4-table-keep { break-inside: avoid; page-break-inside: avoid; }
 
+    /* 通用报告积木块印刷化精修 */
     .compare-grid, .cards-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 6px;
+      gap: 9px;
+      margin-bottom: 5px;
     }
-    .compare-card, .info-card {
-      border: 0.75pt solid var(--kb-border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      background: var(--kb-surface-muted);
+    .compare-card {
+      border-top: 2pt solid #94a3b8;
+      border-bottom: 0.6pt solid var(--kb-border-strong);
+      border-left: 0.5pt solid var(--kb-border);
+      border-right: 0.5pt solid var(--kb-border);
+      padding: 7px 9px;
+      background: #ffffff;
       break-inside: avoid;
     }
-    .compare-card.is-highlight { border-color: var(--kb-brand); background: #f5f9ff; }
+    .compare-card.is-highlight {
+      border-top-color: var(--kb-brand);
+      background: #f8fbff;
+    }
+    .info-card {
+      border-left: 2.5pt solid #94a3b8;
+      background: #f8fafc;
+      padding: 6px 9px;
+      break-inside: avoid;
+    }
+    .info-card.tone-ok { border-left-color: var(--kb-ok); background: #f6fcf8; }
+    .info-card.tone-fail { border-left-color: var(--kb-fail); background: #fef7f7; }
+    .info-card.tone-block { border-left-color: var(--kb-block); background: #fffcf2; }
+    .info-card.tone-brand { border-left-color: var(--kb-brand); background: #f5f9ff; }
     .compare-head, .info-card-head {
       display: flex;
       justify-content: space-between;
-      align-items: center;
+      align-items: baseline;
       gap: 6px;
-      margin-bottom: 5px;
+      margin-bottom: 4px;
     }
-    .compare-title, .info-card-title { margin: 0; font-size: 9pt; font-weight: 700; color: var(--kb-text-strong); }
-    .compare-metrics { border-top: 0.5pt solid var(--kb-border); border-bottom: 0.5pt solid var(--kb-border); padding: 4px 0; margin-bottom: 5px; }
-    .compare-metric-row { display: flex; justify-content: space-between; font-size: 8pt; padding: 1.5px 0; }
+    .compare-title, .info-card-title { margin: 0; font-size: 8.6pt; font-weight: 700; color: var(--navy); }
+    .info-card-tag {
+      font-family: var(--kb-font-mono);
+      font-size: 6.4pt;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--kb-text-muted);
+      text-transform: uppercase;
+    }
+    .compare-metrics { border-top: 0.5pt solid var(--kb-border); border-bottom: 0.5pt solid var(--kb-border); padding: 3.5px 0; margin-bottom: 4px; }
+    .compare-metric-row { display: flex; justify-content: space-between; font-size: 7.7pt; padding: 1px 0; }
     .compare-metric-label { color: var(--kb-text-sec); }
-    .compare-metric-val { font-weight: 700; color: var(--kb-text-strong); }
+    .compare-metric-val { font-weight: 700; color: var(--navy); }
 
-    .bar-list { display: grid; gap: 6px; }
+    .bar-list { display: grid; gap: 6px; padding: 2px 0; }
     .bar-row { break-inside: avoid; }
-    .bar-meta { display: flex; justify-content: space-between; font-size: 8.2pt; margin-bottom: 2px; }
-    .bar-label { font-weight: 600; color: var(--kb-text-strong); }
-    .bar-val { font-weight: 700; color: var(--kb-text-strong); }
-    .bar-track { height: 7px; border-radius: 999px; background: var(--kb-bg-subtle); border: 0.4pt solid var(--kb-border); overflow: hidden; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 7.9pt; margin-bottom: 2px; }
+    .bar-label { font-weight: 700; color: var(--navy); }
+    .bar-val { font-weight: 800; color: var(--navy); }
+    .bar-track { height: 6px; border-radius: 999px; background: #e8edf3; overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 999px; background: var(--kb-brand); }
-    .bar-fill.tone-ok { background: var(--kb-ok); }
-    .bar-fill.tone-fail { background: var(--kb-fail); }
-    .bar-fill.tone-block { background: var(--kb-block); }
-    .bar-fill.tone-neutral, .bar-fill.tone-notrun { background: var(--kb-notrun); }
-    .bar-note { font-size: 7.4pt; color: var(--kb-text-muted); margin-top: 1px; }
+    .bar-fill.tone-ok { background: #16a34a; }
+    .bar-fill.tone-fail { background: #dc2626; }
+    .bar-fill.tone-block { background: #d97706; }
+    .bar-fill.tone-neutral, .bar-fill.tone-notrun { background: #64748b; }
+    .bar-note { font-size: 7pt; color: var(--kb-text-muted); margin-top: 1.5px; }
 
-    .timeline { list-style: none; margin: 0; padding: 0 0 0 12px; border-left: 1.5px solid var(--kb-border-strong); display: grid; gap: 7px; }
+    .timeline { list-style: none; margin: 2px 0 0 4px; padding: 0 0 0 13px; border-left: 1.2pt solid #cbd5e1; display: grid; gap: 7px; }
     .timeline-item { position: relative; break-inside: avoid; }
     .timeline-item::before {
       content: "";
       position: absolute;
-      left: -16px;
+      left: -17.2px;
       top: 4px;
       width: 7px;
       height: 7px;
       border-radius: 50%;
       background: var(--kb-brand);
       border: 1.5px solid #ffffff;
+      box-shadow: 0 0 0 0.7pt #94a3b8;
     }
-    .timeline-item.tone-ok::before { background: var(--kb-ok); }
-    .timeline-item.tone-fail::before { background: var(--kb-fail); }
-    .timeline-item.tone-block::before { background: var(--kb-block); }
-    .timeline-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 8.4pt; }
-    .timeline-time { font-size: 7.6pt; color: var(--kb-text-muted); }
-    .timeline-title { font-weight: 700; color: var(--kb-text-strong); }
-    .timeline-detail { font-size: 8.1pt; color: var(--kb-text); margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    details.kb-details summary { font-size: 7.6pt; font-weight: 600; color: var(--kb-brand); list-style: none; margin-top: 3px; }
-    pre.kb-code {
-      margin: 3px 0 0;
-      padding: 5px 8px;
-      border: 0.6pt solid var(--kb-border);
-      border-radius: 4px;
-      background: var(--kb-surface-muted);
-      color: var(--kb-text-strong);
+    .timeline-item.tone-ok::before { background: #16a34a; box-shadow: 0 0 0 0.7pt #86efac; }
+    .timeline-item.tone-fail::before { background: #dc2626; box-shadow: 0 0 0 0.7pt #fca5a5; }
+    .timeline-item.tone-block::before { background: #d97706; box-shadow: 0 0 0 0.7pt #fcd34d; }
+    .timeline-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 8pt; }
+    .timeline-time { font-size: 7.2pt; color: var(--kb-text-muted); }
+    .timeline-title { font-weight: 700; color: var(--navy); }
+    .timeline-detail { font-size: 7.8pt; color: var(--kb-text); margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    details.kb-details summary {
       font-family: var(--kb-font-mono);
-      font-size: 7.2pt;
+      font-size: 6.9pt;
+      font-weight: 600;
+      color: var(--kb-text-sec);
+      list-style: none;
+      margin-top: 3px;
+    }
+    pre.kb-code {
+      margin: 2px 0 0;
+      padding: 4.5px 8px;
+      border-left: 2pt solid var(--kb-border-strong);
+      background: #f4f6f9;
+      color: var(--navy);
+      font-family: var(--kb-font-mono);
+      font-size: 7pt;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
 
     .callout {
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 0.75pt solid var(--kb-border);
-      background: var(--kb-surface-muted);
-      font-size: 8.3pt;
+      padding: 7px 10px;
+      border-left: 3pt solid #64748b;
+      background: #f8fafc;
+      font-size: 7.9pt;
       break-inside: avoid;
     }
-    .callout-ok { background: var(--kb-ok-bg); border-color: var(--kb-ok-border); }
-    .callout-warn, .callout-block { background: var(--kb-block-bg); border-color: var(--kb-block-border); }
-    .callout-fail { background: var(--kb-fail-bg); border-color: var(--kb-fail-border); }
-    .callout-brand, .callout-info { background: var(--kb-brand-soft); border-color: var(--kb-brand-border); }
-    .callout-title { font-weight: 700; color: var(--kb-text-strong); margin-bottom: 3px; }
+    .callout-ok { border-left-color: var(--kb-ok); background: #f4fbf6; }
+    .callout-warn, .callout-block { border-left-color: var(--kb-block); background: #fffbf0; }
+    .callout-fail { border-left-color: var(--kb-fail); background: #fef5f5; }
+    .callout-brand, .callout-info { border-left-color: var(--kb-brand); background: #f4f8ff; }
+    .callout-title { font-weight: 800; color: var(--navy); margin-bottom: 2px; }
 
-    .fact-list { margin: 0; padding-left: 15px; font-size: 8.2pt; display: grid; gap: 2.5px; }
+    .fact-list { margin: 0; padding-left: 14px; font-size: 7.8pt; display: grid; gap: 2px; }
     .fact-list li { overflow-wrap: anywhere; }
-    .fact-lead { font-weight: 700; color: var(--kb-text-strong); }
+    .fact-lead { font-weight: 700; color: var(--navy); }
 
-    .a4-table-keep { break-inside: avoid; page-break-inside: avoid; }
+    /* 用例分步核验小节（清爽无厚框 + 禁止跨页劈裂） */
     .case-block {
-      border: 0.75pt solid var(--kb-border);
-      border-radius: 6px;
-      padding: 7px 9px;
-      margin-bottom: 8px;
+      border-top: 0.9pt solid #cbd5e1;
+      border-left: 2.8pt solid #94a3b8;
+      padding: 5px 0 2px 9px;
+      margin-bottom: 9px;
       break-inside: avoid;
+      page-break-inside: avoid;
     }
+    .case-block.tone-ok { border-left-color: #16a34a; }
+    .case-block.tone-fail { border-left-color: #dc2626; }
+    .case-block.tone-block { border-left-color: #d97706; }
     .case-block-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      padding-bottom: 4px;
-      margin-bottom: 4px;
+      margin-bottom: 2px;
+    }
+    .case-block-title { font-size: 8.6pt; font-weight: 800; color: var(--navy); }
+    .case-block-meta { font-size: 7.2pt; color: var(--kb-text-sec); margin-bottom: 3px; }
+    .case-block-summary { font-size: 7.8pt; margin: 0 0 4px; color: var(--kb-text); }
+    .case-block table.a4-table { margin-bottom: 2px; font-size: 7.2pt; border-top-width: 0.8pt; border-bottom-width: 0.8pt; }
+    .case-block table.a4-table th, .case-block table.a4-table td { padding: 3px 5px; }
+
+    /* 文末正式评审意见与签核栏 */
+    .sign-section {
+      margin-top: 12px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .sign-opinion-bar {
+      padding: 6px 9px;
+      background: #f6f8fb;
+      border-top: 1pt solid var(--navy);
+      border-bottom: 0.6pt solid var(--kb-border-strong);
+      font-size: 7.8pt;
+      color: var(--navy);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    table.sign-table {
+      width: 100%;
+      border-collapse: collapse;
+      border-bottom: 1pt solid var(--navy);
+      font-size: 7.6pt;
+      break-inside: avoid;
+    }
+    table.sign-table th, table.sign-table td {
+      border-right: 0.5pt solid var(--kb-border);
+      padding: 5px 8px;
+      text-align: left;
+      width: 33.33%;
+    }
+    table.sign-table th:last-child, table.sign-table td:last-child { border-right: 0; }
+    table.sign-table th {
+      background: #fbfcfd;
+      color: var(--kb-text-sec);
+      font-weight: 700;
       border-bottom: 0.5pt solid var(--kb-border);
     }
-    .case-block-title { font-size: 8.9pt; font-weight: 700; color: var(--kb-text-strong); }
-    .case-block-meta { font-size: 7.5pt; color: var(--kb-text-sec); margin-bottom: 4px; }
-    .case-block-summary { font-size: 8.2pt; margin: 0 0 5px; color: var(--kb-text); }
-    .case-block table.a4-table { margin-bottom: 2px; font-size: 7.5pt; }
+    table.sign-table td {
+      height: 34px;
+      vertical-align: bottom;
+      color: var(--kb-text-muted);
+    }
 
     .doc-footer-note {
-      margin-top: 14px;
-      padding-top: 6px;
-      border-top: 0.6pt solid var(--kb-border);
-      font-size: 7.5pt;
+      margin-top: 10px;
+      padding-top: 5px;
+      border-top: 0.5pt solid var(--kb-border);
+      font-size: 7pt;
       color: var(--kb-text-muted);
       display: flex;
       justify-content: space-between;
@@ -966,8 +1177,8 @@ _A4_CSS = """
         box-shadow: none;
         border-radius: 0;
       }
-      .case-block { break-inside: auto; }
-      .case-block-head { break-after: avoid; page-break-after: avoid; }
+      .case-block { break-inside: avoid; page-break-inside: avoid; }
+      .sign-section { break-inside: avoid; page-break-inside: avoid; }
     }
 """
 
@@ -977,197 +1188,340 @@ _DINGTALK_CSS = """
       margin: 0;
       padding: 0;
       background: __KB_DT_BG__;
-      color: #344155;
+      color: #334155;
       font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       font-size: 13.5px;
-      line-height: 1.5;
+      line-height: 1.48;
       -webkit-font-smoothing: antialiased;
     }
     #dt-capture {
       width: 720px;
       margin: __KB_DT_MARGIN__;
-      padding: 16px;
-      background: #eef1f5;
+      padding: 18px;
+      background: linear-gradient(180deg, #eaeff5 0%, #dfe7f0 100%);
     }
     .dt-card {
       background: #ffffff;
-      border: 1px solid #dce3ec;
-      border-radius: 16px;
+      border: 1px solid #d4dde8;
+      border-radius: 18px;
       overflow: hidden;
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
     }
-    .dt-topbar {
+
+    /* 顶部语义色饰边 */
+    .dt-accent-bar { height: 4px; width: 100%; background: #38bdf8; }
+    .dt-accent-bar.tone-ok { background: linear-gradient(90deg, #16a34a 0%, #22c55e 100%); }
+    .dt-accent-bar.tone-fail { background: linear-gradient(90deg, #dc2626 0%, #ef4444 100%); }
+    .dt-accent-bar.tone-block { background: linear-gradient(90deg, #d97706 0%, #f59e0b 100%); }
+    .dt-accent-bar.tone-brand { background: linear-gradient(90deg, #007cef 0%, #38bdf8 100%); }
+    .dt-accent-bar.tone-neutral { background: linear-gradient(90deg, #475569 0%, #94a3b8 100%); }
+
+    /* 深色商务品牌头图 */
+    .dt-hero {
+      position: relative;
+      padding: 17px 22px 18px;
+      background:
+        radial-gradient(circle at 92% 10%, rgba(0, 124, 239, 0.34) 0%, rgba(0, 124, 239, 0) 50%),
+        linear-gradient(135deg, #0b1628 0%, #132645 58%, #183663 100%);
+      color: #f8fafc;
+      display: grid;
+      gap: 13px;
+    }
+    .dt-hero-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 13px 20px;
-      background: #f8fafc;
-      border-bottom: 1px solid #e5eaf1;
     }
     .dt-brand {
       display: flex;
       align-items: center;
       gap: 9px;
-      color: #172033;
+      color: #ffffff;
       min-width: 0;
     }
-    .dt-divider { width: 1px; height: 14px; background: #cfd8e4; }
-    .dt-kind { font-size: 13px; font-weight: 700; color: #344155; white-space: nowrap; }
-    .dt-badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-    .dt-body { padding: 18px 20px 16px; display: grid; gap: 14px; }
+    .dt-divider { width: 1px; height: 13px; background: rgba(255, 255, 255, 0.28); }
+    .dt-kind { font-size: 12px; font-weight: 700; color: rgba(241, 245, 249, 0.92); letter-spacing: 0.05em; white-space: nowrap; }
+    .dt-hero-badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+    .dt-hpill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #e2e8f0;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      white-space: nowrap;
+    }
+
+    .dt-hero-title-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .dt-title { margin: 0; font-size: 21px; font-weight: 800; color: #ffffff; line-height: 1.28; letter-spacing: -0.01em; }
+    .dt-sub { margin: 5px 0 0; font-size: 12px; color: #cbd5e1; }
+
+    /* 高对比结论大徽章 */
+    .dt-verdict-badge {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 800;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+    }
+    .dt-verdict-badge.tone-ok { background: #16a34a; color: #ffffff; }
+    .dt-verdict-badge.tone-fail { background: #dc2626; color: #ffffff; }
+    .dt-verdict-badge.tone-block { background: #f59e0b; color: #0f172a; }
+    .dt-verdict-badge.tone-brand { background: #007cef; color: #ffffff; }
+    .dt-verdict-badge.tone-neutral, .dt-verdict-badge.tone-notrun { background: #e2e8f0; color: #1e293b; }
+
+    /* 嵌入头图的半透明结论框 */
+    .dt-hero-summary {
+      padding: 11px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .dt-headline { margin: 0; font-size: 14px; font-weight: 700; color: #ffffff; line-height: 1.45; }
+    .dt-rec { margin: 5px 0 0; font-size: 12px; color: #cbd5e1; line-height: 1.45; }
+    .dt-rec strong { color: #f8fafc; }
+
+    .dt-body { padding: 17px 22px 16px; display: grid; gap: 15px; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .tabular { font-variant-numeric: tabular-nums; }
 
+    /* 正文状态胶囊 */
     .pill {
       display: inline-flex;
       align-items: center;
       padding: 2px 9px;
       border-radius: 999px;
-      font-size: 11.5px;
+      font-size: 11.2px;
       font-weight: 700;
       border: 1px solid #cbd5e1;
       background: #f1f5f9;
-      color: #64748b;
+      color: #475569;
       white-space: nowrap;
-      line-height: 1.45;
+      line-height: 1.4;
     }
     .pill-ok { background: #ecfdf3; color: #15803d; border-color: #bbf7d0; }
-    .pill-fail { background: #fff1f0; color: #c83232; border-color: #fecaca; }
-    .pill-block { background: #fffbeb; color: #b45309; border-color: #f6d58a; }
-    .pill-brand { background: rgba(0, 124, 239, 0.09); color: #007cef; border-color: rgba(0, 124, 239, 0.28); }
+    .pill-fail { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+    .pill-block { background: #fffbeb; color: #b45309; border-color: #fcd34d; }
+    .pill-brand { background: #eff6ff; color: #007cef; border-color: #bfdbfe; }
     .pill-neutral, .pill-notrun { background: #f1f5f9; color: #64748b; border-color: #cbd5e1; }
-    .pill-lg { font-size: 13px; padding: 4px 12px; }
 
-    .dt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-    .dt-title { margin: 0; font-size: 20px; font-weight: 800; color: #172033; line-height: 1.3; }
-    .dt-sub { margin: 4px 0 0; font-size: 12.5px; color: #667085; }
-
-    .dt-verdict {
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid #dce3ec;
+    /* 左环右阵战报仪表区（KB-SUITE-001） */
+    .dt-gauge-panel {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 16px;
+      align-items: center;
+      padding: 13px 15px;
+      border-radius: 12px;
       background: #f8fafc;
+      border: 1px solid #e2e8f0;
     }
-    .dt-verdict.tone-ok { background: #ecfdf3; border-color: #bbf7d0; }
-    .dt-verdict.tone-fail { background: #fff1f0; border-color: #fecaca; }
-    .dt-verdict.tone-block { background: #fffbeb; border-color: #f6d58a; }
-    .dt-verdict.tone-brand { background: rgba(0, 124, 239, 0.08); border-color: rgba(0, 124, 239, 0.28); }
-    .dt-headline { margin: 0; font-size: 14.5px; font-weight: 700; color: #172033; line-height: 1.45; }
-    .dt-rec { margin: 6px 0 0; font-size: 12.5px; color: #344155; }
+    .dt-ring-box {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding-right: 14px;
+      border-right: 1px solid #e2e8f0;
+    }
+    .dt-ring-svg { display: block; }
+    .dt-stats-side { display: grid; gap: 10px; min-width: 0; }
+    .dt-state-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .dt-state-tile {
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      text-align: center;
+    }
+    .dt-state-num {
+      font-size: 20px;
+      font-weight: 800;
+      line-height: 1.15;
+      color: #0f172a;
+      font-variant-numeric: tabular-nums;
+    }
+    .dt-state-tile.ok .dt-state-num { color: #15803d; }
+    .dt-state-tile.fail .dt-state-num { color: #b91c1c; }
+    .dt-state-tile.block .dt-state-num { color: #b45309; }
+    .dt-state-tile.notrun .dt-state-num { color: #64748b; }
+    .dt-state-lbl { font-size: 11px; color: #64748b; margin-top: 2px; font-weight: 600; }
 
+    .dt-meta-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .dt-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      font-size: 11.5px;
+      color: #334155;
+      white-space: nowrap;
+    }
+    .dt-chip strong { color: #0f172a; font-weight: 700; }
+    .dt-chip.ok { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+    .dt-chip.fail { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+    .dt-chip.block { background: #fffbeb; border-color: #fcd34d; color: #b45309; }
+
+    /* 通用报告无顶线指标格 */
     .dt-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
     .dt-kpi {
-      border: 1px solid #e5eaf1;
-      border-top: 3px solid #007cef;
+      border: 1px solid #e2e8f0;
       border-radius: 10px;
-      padding: 10px 11px;
-      background: #ffffff;
+      padding: 10px 12px;
+      background: #f8fafc;
       min-width: 0;
     }
-    .dt-kpi.tone-ok { border-top-color: #15803d; }
-    .dt-kpi.tone-fail { border-top-color: #c83232; }
-    .dt-kpi.tone-block { border-top-color: #b45309; }
-    .dt-kpi.tone-neutral, .dt-kpi.tone-notrun { border-top-color: #64748b; }
-    .dt-kpi-label { font-size: 11.5px; color: #667085; font-weight: 600; }
-    .dt-kpi-val { font-size: 20px; font-weight: 800; color: #172033; line-height: 1.25; margin: 3px 0 1px; white-space: nowrap; }
-    .dt-kpi-sub { font-size: 11px; color: #778398; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dt-kpi-head { display: flex; align-items: center; gap: 6px; font-size: 11.2px; color: #64748b; font-weight: 600; }
+    .dt-kpi-dot { width: 7px; height: 7px; border-radius: 50%; background: #007cef; flex-shrink: 0; }
+    .dt-kpi.tone-ok .dt-kpi-dot { background: #16a34a; }
+    .dt-kpi.tone-fail .dt-kpi-dot { background: #dc2626; }
+    .dt-kpi.tone-block .dt-kpi-dot { background: #d97706; }
+    .dt-kpi.tone-neutral .dt-kpi-dot, .dt-kpi.tone-notrun .dt-kpi-dot { background: #64748b; }
+    .dt-kpi-val { font-size: 21px; font-weight: 800; color: #0f172a; line-height: 1.2; margin: 4px 0 2px; white-space: nowrap; }
+    .dt-kpi.tone-ok .dt-kpi-val { color: #15803d; }
+    .dt-kpi.tone-fail .dt-kpi-val { color: #b91c1c; }
+    .dt-kpi.tone-block .dt-kpi-val { color: #b45309; }
+    .dt-kpi.tone-brand .dt-kpi-val { color: #007cef; }
+    .dt-kpi-sub { font-size: 11px; color: #64748b; overflow-wrap: anywhere; }
 
-    .dist-wrap { display: grid; gap: 6px; }
-    .dist-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #f1f5f9; }
-    .dist-seg.ok { background: #15803d; }
-    .dist-seg.fail { background: #c83232; }
-    .dist-seg.block { background: #b45309; }
+    .dist-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #e2e8f0; }
+    .dist-seg.ok { background: #16a34a; }
+    .dist-seg.fail { background: #dc2626; }
+    .dist-seg.block { background: #d97706; }
     .dist-seg.notrun { background: #cbd5e1; }
-    .dist-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #344155; }
-    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
-    .dot.ok { background: #15803d; }
-    .dot.fail { background: #c83232; }
-    .dot.block { background: #b45309; }
-    .dot.notrun { background: #94a3b8; }
 
     .dt-sec-title {
-      margin: 0 0 7px;
-      font-size: 12.5px;
+      margin: 0 0 8px;
+      font-size: 13px;
       font-weight: 800;
-      color: #172033;
-      letter-spacing: 0.01em;
+      color: #0f172a;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .dt-sec-title::before {
+      content: "";
+      width: 3px;
+      height: 13px;
+      border-radius: 2px;
+      background: #0f172a;
+      display: inline-block;
     }
 
+    /* 左侧 4px 实色告警竖条 */
     .dt-alerts { display: grid; gap: 7px; }
     .dt-alert {
-      padding: 8px 11px;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 9px 12px;
       border-radius: 8px;
-      font-size: 12.5px;
+      font-size: 12.2px;
       line-height: 1.45;
       border: 1px solid #fecaca;
-      background: #fff6f5;
-      color: #7f1d1d;
+      border-left: 4px solid #dc2626;
+      background: #fff8f8;
+      color: #334155;
       overflow-wrap: anywhere;
     }
-    .dt-alert.block { border-color: #f6d58a; background: #fffbeb; color: #78350f; }
+    .dt-alert.block { border-color: #fde68a; border-left-color: #d97706; background: #fffdf5; }
+    .dt-alert-tag {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 800;
+      color: #ffffff;
+      background: #dc2626;
+      margin-top: 1px;
+    }
+    .dt-alert.block .dt-alert-tag { background: #d97706; }
+    .dt-alert-text strong { color: #0f172a; }
 
+    /* 现代轻盈明细表（无竖线） */
     .dt-table-wrap {
-      border: 1px solid #e5eaf1;
-      border-radius: 9px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
       overflow: hidden;
       background: #ffffff;
     }
-    .dt-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12.5px;
-    }
+    .dt-table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
     .dt-table thead th {
-      background: #f4f5f7;
-      color: #667085;
-      font-size: 11.5px;
+      background: #f4f6f9;
+      color: #475569;
+      font-size: 11px;
       font-weight: 700;
       text-align: left;
-      padding: 7px 10px;
-      border-bottom: 1px solid #dce3ec;
+      padding: 8px 11px;
+      border-bottom: 1px solid #cbd5e1;
       white-space: nowrap;
     }
     .dt-table tbody td, .dt-table tbody th {
-      padding: 7px 10px;
+      padding: 8px 11px;
       border-bottom: 1px solid #eef2f6;
       text-align: left;
       vertical-align: middle;
       overflow-wrap: anywhere;
     }
     .dt-table tbody tr:last-child td, .dt-table tbody tr:last-child th { border-bottom: 0; }
-    .dt-table tbody tr.row-fail td, .dt-table tbody tr.row-fail th { background: #fff6f5; }
-    .dt-table tbody tr.row-block td, .dt-table tbody tr.row-block th { background: #fffcf2; }
+    .dt-table tbody tr.row-fail td, .dt-table tbody tr.row-fail th { background: #fff8f8; }
+    .dt-table tbody tr.row-fail th:first-child { box-shadow: inset 3px 0 0 #dc2626; }
+    .dt-table tbody tr.row-block td, .dt-table tbody tr.row-block th { background: #fffdf5; }
+    .dt-table tbody tr.row-block th:first-child { box-shadow: inset 3px 0 0 #d97706; }
 
-    .dt-bar-list { display: grid; gap: 8px; }
-    .dt-bar-meta { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
-    .dt-bar-track { height: 7px; border-radius: 999px; background: #f1f5f9; overflow: hidden; }
+    .dt-bar-list { display: grid; gap: 9px; }
+    .dt-bar-meta { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; color: #0f172a; }
+    .dt-bar-track { height: 7.5px; border-radius: 999px; background: #e8edf3; overflow: hidden; }
     .dt-bar-fill { height: 100%; border-radius: 999px; background: #007cef; }
-    .dt-bar-fill.tone-ok { background: #15803d; }
-    .dt-bar-fill.tone-fail { background: #c83232; }
-    .dt-bar-fill.tone-block { background: #b45309; }
+    .dt-bar-fill.tone-ok { background: #16a34a; }
+    .dt-bar-fill.tone-fail { background: #dc2626; }
+    .dt-bar-fill.tone-block { background: #d97706; }
 
     .dt-note-line {
-      font-size: 12px;
-      color: #667085;
+      font-size: 11.6px;
+      color: #64748b;
       background: #f8fafc;
-      border: 1px dashed #cfd8e4;
-      border-radius: 7px;
-      padding: 7px 10px;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 7px 11px;
     }
     .dt-footer {
-      padding: 10px 20px 12px;
-      background: #f8fafc;
-      border-top: 1px solid #e5eaf1;
+      padding: 11px 22px 13px;
+      background: #f4f6f9;
+      border-top: 1px solid #e2e8f0;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 6px 12px;
       font-size: 11px;
-      color: #778398;
+      color: #64748b;
     }
-    .dt-footer strong { color: #344155; }
+    .dt-footer strong { color: #0f172a; }
 """
 
 
@@ -1194,8 +1548,8 @@ def _wrap_a4_html(title: str, header_right: str, body_html: str) -> str:
 
 
 def _wrap_dingtalk_html(title: str, card_html: str, *, standalone_preview: bool = False) -> str:
-    bg = "#eef1f5" if standalone_preview else f"rgb({SENTINEL_RGB[0]}, {SENTINEL_RGB[1]}, {SENTINEL_RGB[2]})"
-    margin = "16px auto" if standalone_preview else "0"
+    bg = "#e4ebf3" if standalone_preview else f"rgb({SENTINEL_RGB[0]}, {SENTINEL_RGB[1]}, {SENTINEL_RGB[2]})"
+    margin = "18px auto" if standalone_preview else "0"
     css = _DINGTALK_CSS.replace("__KB_DT_BG__", bg).replace("__KB_DT_MARGIN__", margin)
     return (
         "<!DOCTYPE html>\n"
@@ -1214,21 +1568,60 @@ def _wrap_dingtalk_html(title: str, card_html: str, *, standalone_preview: bool 
 
 
 # =====================================================================
+# 共享印刷积木辅助：签核栏 & 紧凑双列参数表
+# =====================================================================
+
+
+def _render_sign_section(sec_num: int | None = None, *, title: str = "评审意见与签核") -> str:
+    heading = _render_sec_heading(sec_num, title, "SIGN-OFF") if sec_num is not None else (
+        f'<h2 class="a4-h2"><span class="a4-h2-main"><span>{_esc(title)}</span></span>'
+        '<span class="a4-h2-meta">SIGN-OFF</span></h2>'
+    )
+    return (
+        '<section class="sign-section">'
+        f"{heading}"
+        '<div class="sign-opinion-bar">'
+        '<span><strong>评审意见：</strong>　□ 同意放行　　□ 有条件放行（附跟进单）　　□ 退回整改复测</span>'
+        '<span class="muted">备注：____________________</span>'
+        '</div>'
+        '<table class="sign-table" aria-label="评审签核栏">'
+        '<thead><tr><th>测试执行 / 报告编制</th><th>测试复核 / 质量门禁</th><th>研发 / 业务确认</th></tr></thead>'
+        '<tbody><tr><td>签名 / 日期：____________</td><td>签名 / 日期：____________</td><td>签名 / 日期：____________</td></tr></tbody>'
+        '</table></section>'
+    )
+
+
+def _render_kv_table(items: list[dict[str, Any]], rr_mod=None) -> str:
+    """将键值对列表渲染为紧凑双列印刷参数表（2 对/行）。"""
+    rows: list[str] = []
+    for i in range(0, len(items), 2):
+        pair = items[i : i + 2]
+        cells: list[str] = []
+        for it in pair:
+            label = it.get("label", "")
+            val = it.get("value", "")
+            cls_list: list[str] = []
+            if it.get("mono"):
+                cls_list.append("mono")
+            if it.get("tabular"):
+                cls_list.append("tabular")
+            if it.get("tone") and rr_mod is not None:
+                cls_list.append(f"tone-{rr_mod._norm_tone(it['tone'], '')}")
+            cls_attr = f' class="{" ".join(cls_list)}"' if cls_list else ""
+            cells.append(f'<th>{_esc(label)}</th><td{cls_attr}>{_esc(val)}</td>')
+        if len(pair) == 1:
+            cells.append('<th></th><td></td>')
+        rows.append(f'<tr>{"".join(cells)}</tr>')
+    return f'<table class="kv-table"><tbody>{"".join(rows)}</tbody></table>'
+
+
+# =====================================================================
 # 通用报告（kb-generic-report.v1）A4 与钉钉双格式渲染
 # =====================================================================
 
 
-def _render_sign_table() -> str:
-    return (
-        '<table class="sign-table" aria-label="评审签核栏">'
-        "<thead><tr><th>测试执行 / 报告编制</th><th>测试复核 / 质量门禁</th><th>研发 / 业务确认</th></tr></thead>"
-        "<tbody><tr><td>签名 / 日期：____________</td><td>签名 / 日期：____________</td><td>签名 / 日期：____________</td></tr></tbody>"
-        "</table>"
-    )
-
-
 def render_generic_a4_html(payload: dict[str, Any], *, allow_internal: bool = False) -> str:
-    """将 kb-generic-report.v1 渲染为正式 A4 纸测试报告 HTML。"""
+    """将 kb-generic-report.v1 渲染为商务权威风 A4 纸正式测试报告 HTML。"""
     rr = _load_render_report()
     errors = rr.validate_payload(payload, allow_internal=allow_internal)
     if errors:
@@ -1267,18 +1660,21 @@ def render_generic_a4_html(payload: dict[str, Any], *, allow_internal: bool = Fa
 
     kpi_html = ""
     if kpis:
-        cards = []
-        for kpi in kpis:
+        n_cols = 2 if len(kpis) == 2 else (3 if len(kpis) == 3 else 4)
+        strip_cls = f"kpi-strip cols-{n_cols}" if n_cols != 4 else "kpi-strip"
+        cells = []
+        for kpi in kpis[:4]:
             tone = rr._norm_tone(kpi.get("tone"), "brand")
             sub = f'<div class="kpi-sub">{_esc(kpi["sub"])}</div>' if kpi.get("sub") else ""
-            cards.append(
-                f'<div class="kpi-card tone-{tone}">'
+            cells.append(
+                f'<div class="kpi-cell">'
                 f'<div class="kpi-label">{_esc(kpi["label"])}</div>'
-                f'<div class="kpi-value tabular">{_esc(kpi["value"])}</div>{sub}</div>'
+                f'<div class="kpi-value tabular tone-{tone}">{_esc(kpi["value"])}</div>{sub}</div>'
             )
-        kpi_html = f'<div class="kpi-grid">{"".join(cards)}</div>'
+        kpi_html = f'<div class="{strip_cls}">{"".join(cells)}</div>'
 
     parts = [
+        '<div class="masthead-bar"></div>',
         '<header class="doc-header">',
         '<div>',
         f'<div class="doc-brand-row">{brand_svg}<span class="doc-brand-divider"></span>'
@@ -1293,17 +1689,16 @@ def render_generic_a4_html(payload: dict[str, Any], *, allow_internal: bool = Fa
         '</header>',
         f'<table class="meta-table">{meta_rows}</table>',
         '<section class="a4-section">',
-        '<h2 class="a4-h2"><span>一、测试结论与评审签核</span></h2>',
+        _render_sec_heading(1, "执行结论与关键指标"),
         f'<div class="summary-box tone-{st_tone}">'
         f'<p class="summary-headline">{_esc(summary.get("headline") or meta["title"])}</p>'
         f'{highlights_html}{rec_html}</div>',
         kpi_html,
-        _render_sign_table(),
         '</section>',
     ]
 
     for idx, sec in enumerate(sections, 1):
-        sec_num = _cn_index(idx + 1)
+        sec_num = idx + 1
         badge_html = ""
         badge = sec.get("badge")
         if isinstance(badge, dict) and badge.get("text"):
@@ -1311,14 +1706,40 @@ def render_generic_a4_html(payload: dict[str, Any], *, allow_internal: bool = Fa
         elif isinstance(badge, str) and badge.strip():
             badge_html = _pill(badge, "neutral")
         desc_html = f'<p class="section-desc">{_esc(sec["desc"])}</p>' if sec.get("desc") else ""
-        content_html = rr._render_section_content(sec, idx)
-        # 纸质报告自动展开代码块便于归档审阅
-        content_html = content_html.replace('<details class="kb-details">', '<details class="kb-details" open>')
+
+        if sec.get("type") == "kv_grid":
+            content_html = _render_kv_table(list(sec.get("items") or []), rr_mod=rr)
+        elif sec.get("type") == "cards":
+            card_parts = ['<div class="cards-grid">']
+            for item in sec.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                tone = rr._norm_tone(item.get("tone"), "neutral")
+                tag_txt = _esc(item["badge"]) if item.get("badge") else ""
+                summary_p = f'<p class="muted" style="margin:0 0 4px;font-size:7.8pt;">{_esc(item["summary"])}</p>' if item.get("summary") else ""
+                bullets_ul = ""
+                if item.get("bullets"):
+                    bullets_ul = '<ul class="fact-list">' + "".join(f"<li>{_esc(b)}</li>" for b in item["bullets"]) + "</ul>"
+                card_parts.append(
+                    f'<div class="info-card tone-{tone}">'
+                    f'<div class="info-card-head"><h3 class="info-card-title">{_esc(item.get("title", ""))}</h3>'
+                    f'{f"<span class=\"info-card-tag\">{tag_txt}</span>" if tag_txt else ""}</div>'
+                    f'{summary_p}{bullets_ul}</div>'
+                )
+            card_parts.append("</div>")
+            content_html = "\n".join(card_parts)
+        else:
+            content_html = rr._render_section_content(sec, idx)
+            content_html = content_html.replace('<details class="kb-details">', '<details class="kb-details" open>')
+
         parts.append(
             f'<section class="a4-section">'
-            f'<h2 class="a4-h2"><span>{sec_num}、{_esc(sec["title"])}</span>{badge_html}</h2>'
+            f'{_render_sec_heading(sec_num, sec["title"], badge_html)}'
             f'{desc_html}{content_html}</section>'
         )
+
+    # 文末正式签核栏
+    parts.append(_render_sign_section(len(sections) + 2, title="评审意见与签核"))
 
     footer_note = meta.get("footerNote") or "KuaiBuddy 统一测试报告规范 · 离线受控文档 · 北京时间 (+08:00)"
     parts.append(
@@ -1336,7 +1757,7 @@ def render_generic_dingtalk_html(
     allow_internal: bool = False,
     standalone_preview: bool = False,
 ) -> str:
-    """将 kb-generic-report.v1 渲染为 720px 钉钉执行简报卡片 HTML。"""
+    """将 kb-generic-report.v1 渲染为深色品牌头图 + 高对比商务战报卡片 HTML。"""
     rr = _load_render_report()
     errors = rr.validate_payload(payload, allow_internal=allow_internal)
     if errors:
@@ -1346,7 +1767,7 @@ def render_generic_dingtalk_html(
     summary = payload.get("summary") or {}
     kpis = (payload.get("kpis") or [])[:4]
     sections = payload.get("sections") or []
-    env_label, env_tone = ENV_DISPLAY_MAP.get(meta["env"], (meta["env"], "brand"))
+    env_label, _ = ENV_DISPLAY_MAP.get(meta["env"], (meta["env"], "brand"))
     st_default_label, st_tone = STATUS_LABEL_MAP.get(meta["status"], (meta["status"], "neutral"))
     st_label = meta.get("statusLabel") or st_default_label
     brand_svg = _extract_brand_svg()
@@ -1369,7 +1790,7 @@ def render_generic_dingtalk_html(
                     alerts.append((kind, f"{name}：{note}" if note else str(name)))
     alerts = alerts[:4]
 
-    # KPI 磁贴
+    # 无顶彩线现代指标格
     kpi_cards = []
     if kpis:
         for kpi in kpis:
@@ -1377,20 +1798,20 @@ def render_generic_dingtalk_html(
             sub = f'<div class="dt-kpi-sub">{_esc(kpi["sub"])}</div>' if kpi.get("sub") else ""
             kpi_cards.append(
                 f'<div class="dt-kpi tone-{tone}">'
-                f'<div class="dt-kpi-label">{_esc(kpi["label"])}</div>'
+                f'<div class="dt-kpi-head"><span class="dt-kpi-dot"></span><span>{_esc(kpi["label"])}</span></div>'
                 f'<div class="dt-kpi-val tabular">{_esc(kpi["value"])}</div>{sub}</div>'
             )
     else:
         kpi_cards.append(
             f'<div class="dt-kpi tone-{st_tone}">'
-            f'<div class="dt-kpi-label">报告结论</div>'
+            '<div class="dt-kpi-head"><span class="dt-kpi-dot"></span><span>报告结论</span></div>'
             f'<div class="dt-kpi-val">{_esc(st_label)}</div></div>'
-            f'<div class="dt-kpi tone-brand">'
-            f'<div class="dt-kpi-label">报告章节</div>'
+            '<div class="dt-kpi tone-brand">'
+            '<div class="dt-kpi-head"><span class="dt-kpi-dot"></span><span>报告章节</span></div>'
             f'<div class="dt-kpi-val tabular">{len(sections)}</div></div>'
         )
 
-    # 进度条摘要（最多取首个 bars 章节的前 3 条）
+    # 进度条摘要（取首个 bars 章节前 3 条）
     bars_html = ""
     for sec in sections:
         if sec.get("type") == "bars" and sec.get("items"):
@@ -1405,7 +1826,7 @@ def render_generic_dingtalk_html(
                 tone = rr._norm_tone(item.get("tone"), "brand")
                 rows.append(
                     f'<div><div class="dt-bar-meta"><strong>{_esc(item.get("label", ""))}</strong>'
-                    f'<span class="tabular">{_esc(item.get("value", f"{pct:.1f}%"))}</span></div>'
+                    f'<span class="tabular" style="font-weight:700;">{_esc(item.get("value", f"{pct:.1f}%"))}</span></div>'
                     f'<div class="dt-bar-track"><div class="dt-bar-fill tone-{tone}" style="width:{pct:.1f}%"></div></div></div>'
                 )
             if rows:
@@ -1458,7 +1879,9 @@ def render_generic_dingtalk_html(
     alerts_html = ""
     if alerts:
         items_html = "".join(
-            f'<div class="dt-alert {kind}"><strong>{"【失败】" if kind == "fail" else "【关注】"}</strong>{_esc(txt)}</div>'
+            f'<div class="dt-alert {kind}">'
+            f'<span class="dt-alert-tag">{"失败" if kind == "fail" else "关注"}</span>'
+            f'<span class="dt-alert-text">{_esc(txt)}</span></div>'
             for kind, txt in alerts
         )
         alerts_html = f'<div><h3 class="dt-sec-title">重点关注项</h3><div class="dt-alerts">{items_html}</div></div>'
@@ -1469,18 +1892,21 @@ def render_generic_dingtalk_html(
 
     card = (
         '<div class="dt-card">'
-        '<div class="dt-topbar">'
-        f'<div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">测试执行简报</span></div>'
-        f'<div class="dt-badges">{_pill(meta["reportType"], "neutral")}{_pill(env_label, env_tone)}</div>'
+        f'<div class="dt-accent-bar tone-{st_tone}"></div>'
+        '<div class="dt-hero">'
+        '<div class="dt-hero-top">'
+        f'<div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">测试执行战报</span></div>'
+        f'<div class="dt-hero-badges"><span class="dt-hpill">{_esc(meta["reportType"])}</span><span class="dt-hpill">{_esc(env_label)}</span></div>'
         '</div>'
-        '<div class="dt-body">'
-        '<div class="dt-head">'
+        '<div class="dt-hero-title-row">'
         f'<div><h1 class="dt-title">{_esc(meta["title"])}</h1>'
         f'{"<p class=\"dt-sub\">" + _esc(meta["subtitle"]) + "</p>" if meta.get("subtitle") else ""}'
         '</div>'
-        f'<span class="pill pill-{st_tone} pill-lg">{_esc(st_label)}</span>'
+        f'<span class="dt-verdict-badge tone-{st_tone}">{_esc(st_label)}</span>'
         '</div>'
-        f'<div class="dt-verdict tone-{st_tone}"><p class="dt-headline">{_esc(summary.get("headline") or meta["title"])}</p>{rec_html}</div>'
+        f'<div class="dt-hero-summary"><p class="dt-headline">{_esc(summary.get("headline") or meta["title"])}</p>{rec_html}</div>'
+        '</div>'
+        '<div class="dt-body">'
         f'<div class="dt-kpis">{"".join(kpi_cards)}</div>'
         f'{alerts_html}'
         f'{detail_html}'
@@ -1590,30 +2016,22 @@ def normalize_suite_model(report: dict[str, Any], catalog: dict[str, Any]) -> di
     else:
         verdict_label, verdict_tone = ("全量通过", "ok") if cleanup_verified else ("清理待核实", "block")
 
-    # 能力域覆盖汇总
     domain_stats = []
     for dom in domains:
         dom_cases = [c for c in merged_cases if c["domainId"] == dom["id"]]
-        d_total = len(dom_cases)
-        d_exec = sum(1 for c in dom_cases if c["status"] in ("passed", "failed"))
-        d_pass = sum(1 for c in dom_cases if c["status"] == "passed")
-        d_fail = sum(1 for c in dom_cases if c["status"] == "failed")
-        d_block = sum(1 for c in dom_cases if c["status"] == "blocked")
-        d_tags = len(dom.get("tags") or [])
         domain_stats.append(
             {
                 "id": dom["id"],
                 "name": dom["name"],
-                "total": d_total,
-                "executed": d_exec,
-                "passed": d_pass,
-                "failed": d_fail,
-                "blocked": d_block,
-                "tagCount": d_tags,
+                "total": len(dom_cases),
+                "executed": sum(1 for c in dom_cases if c["status"] in ("passed", "failed")),
+                "passed": sum(1 for c in dom_cases if c["status"] == "passed"),
+                "failed": sum(1 for c in dom_cases if c["status"] == "failed"),
+                "blocked": sum(1 for c in dom_cases if c["status"] == "blocked"),
+                "tagCount": len(dom.get("tags") or []),
             }
         )
 
-    # 自动摘要兜底
     ai = report.get("aiSummary") if (cleanup_verified and not is_demo and counts["passed"] == total) else None
     if ai and ai.get("headline"):
         headline = ai["headline"]
@@ -1645,7 +2063,7 @@ def normalize_suite_model(report: dict[str, Any], catalog: dict[str, Any]) -> di
         if is_demo:
             recommendation = "本份报告为演示样例数据，仅供版式核对，不参与发版评审。"
         bullets = [
-            f"本次实际耗时 {_fmt_duration(meta.get('durationMs'))}，积分消耗 {meta.get('pointsConsumed', '—')}，数据清理：{CLEANUP_LABEL_MAP.get(cleanup_status, cleanup_status)}。",
+            f"实际耗时 {_fmt_duration(meta.get('durationMs'))}，积分消耗 {meta.get('pointsConsumed', '—')}，数据清理：{CLEANUP_LABEL_MAP.get(cleanup_status, cleanup_status)}。",
         ]
         if counts["not_run"] > 0:
             not_run_ids = [c["id"] for c in merged_cases if c["status"] == "not_run"]
@@ -1691,6 +2109,7 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
     if include_header:
         parts.extend(
             [
+                '<div class="masthead-bar"></div>',
                 '<header class="doc-header">',
                 '<div>',
                 f'<div class="doc-brand-row">{brand_svg}<span class="doc-brand-divider"></span>'
@@ -1708,7 +2127,7 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
         )
 
     git_sha = str(meta.get("gitCommit") or "—")[:12]
-    dirty_txt = "（dirty）" if meta.get("worktreeDirty") is True else ("（clean）" if meta.get("worktreeDirty") is False else "")
+    dirty_txt = " (dirty)" if meta.get("worktreeDirty") is True else (" (clean)" if meta.get("worktreeDirty") is False else "")
     time_span = f"{meta.get('startedAt') or '—'} 至 {meta.get('finishedAt') or '—'}"
     parts.append(
         '<table class="meta-table">'
@@ -1723,7 +2142,6 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
         '</table>'
     )
 
-    sec1_title = f"{heading_prefix}一、测试结论与评审签核" if not heading_prefix else f"{heading_prefix}结论与指标总览"
     bullets_html = "".join(f"<li>{_esc(b)}</li>" for b in model["bullets"])
     total = max(1, model["total"])
     p_w = counts["passed"] / total * 100
@@ -1731,59 +2149,70 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
     b_w = counts["blocked"] / total * 100
     n_w = counts["not_run"] / total * 100
 
+    # 01 执行结论与指标总览（签核栏移至报告末尾）
     parts.extend(
         [
             '<section class="a4-section">',
-            f'<h2 class="a4-h2"><span>{_esc(sec1_title)}</span>{_pill(model["verdictLabel"], model["verdictTone"])}</h2>',
+            _render_sec_heading(1, f"{heading_prefix}执行结论与指标总览", _pill(model["verdictLabel"], model["verdictTone"])),
             f'<div class="summary-box tone-{model["verdictTone"]}">'
             f'<p class="summary-headline">{_esc(model["headline"])}</p>'
             f'<ul class="summary-list">{bullets_html}</ul>'
             f'<div class="summary-rec"><strong>评审建议：</strong>{_esc(model["recommendation"])}</div>'
             '</div>',
-            '<div class="kpi-grid">'
-            f'<div class="kpi-card tone-{model["verdictTone"]}"><div class="kpi-label">执行通过率</div>'
-            f'<div class="kpi-value tabular">{_esc(pass_rate_txt)}</div>'
+            '<div class="kpi-strip">'
+            f'<div class="kpi-cell"><div class="kpi-label">执行通过率</div>'
+            f'<div class="kpi-value tabular tone-{model["verdictTone"]}">{_esc(pass_rate_txt)}</div>'
             f'<div class="kpi-sub tabular">{counts["passed"]} 通过 / {model["executed"]} 已执行</div></div>'
-            f'<div class="kpi-card tone-ok"><div class="kpi-label">四态统计</div>'
-            f'<div class="kpi-value tabular">{counts["passed"]}/{counts["failed"]}/{counts["blocked"]}/{counts["not_run"]}</div>'
-            '<div class="kpi-sub">通过 / 失败 / 阻塞 / 未执行</div></div>'
-            f'<div class="kpi-card tone-brand"><div class="kpi-label">全集覆盖进度</div>'
-            f'<div class="kpi-value tabular">{model["covRate"]:.0f}%</div>'
+            '<div class="kpi-cell"><div class="kpi-label">互斥四态分布</div>'
+            '<div class="state-split">'
+            f'<span class="state-chip ok"><strong>{counts["passed"]}</strong>过</span>'
+            f'<span class="state-chip fail"><strong>{counts["failed"]}</strong>败</span>'
+            f'<span class="state-chip block"><strong>{counts["blocked"]}</strong>阻</span>'
+            f'<span class="state-chip notrun"><strong>{counts["not_run"]}</strong>未</span>'
+            '</div><div class="kpi-sub">单位：用例数</div></div>'
+            '<div class="kpi-cell"><div class="kpi-label">全集覆盖进度</div>'
+            f'<div class="kpi-value tabular tone-brand">{model["covRate"]:.0f}%</div>'
             f'<div class="kpi-sub tabular">{model["total"] - counts["not_run"]} / {model["total"]} 用例</div></div>'
-            f'<div class="kpi-card tone-{cleanup_tone}"><div class="kpi-label">数据自清理</div>'
-            f'<div class="kpi-value">{_esc(cleanup_lbl)}</div>'
-            f'<div class="kpi-sub tabular">耗时 {_esc(_fmt_duration(meta.get("durationMs")))}</div></div>'
+            '<div class="kpi-cell"><div class="kpi-label">数据自清理</div>'
+            f'<div class="kpi-value tone-{cleanup_tone}" style="font-size:13pt;">{_esc(cleanup_lbl)}</div>'
+            f'<div class="kpi-sub tabular">耗时 {_esc(_fmt_duration(meta.get("durationMs")))} · {_esc(points_txt)} 积分</div></div>'
             '</div>',
+            '<div class="dist-bar-wrap">'
             '<div class="dist-bar" aria-label="四态比例条">'
             f'<div class="dist-seg ok" style="width:{p_w:.1f}%"></div>'
             f'<div class="dist-seg fail" style="width:{f_w:.1f}%"></div>'
             f'<div class="dist-seg block" style="width:{b_w:.1f}%"></div>'
             f'<div class="dist-seg notrun" style="width:{n_w:.1f}%"></div>'
-            '</div>',
-            _render_sign_table() if include_header else "",
+            '</div>'
+            '<div class="dist-legend-line">'
+            f'<span><i class="dot ok"></i>通过 {counts["passed"]}</span>'
+            f'<span><i class="dot fail"></i>失败 {counts["failed"]}</span>'
+            f'<span><i class="dot block"></i>阻塞 {counts["blocked"]}</span>'
+            f'<span><i class="dot notrun"></i>未执行 {counts["not_run"]}</span>'
+            '</div></div>',
             '</section>',
         ]
     )
 
-    # 二、环境配置基线
+    # 02 测试环境与基线配置（紧凑双列三行印刷表）
+    env_items = [
+        {"label": "主对话模型", "value": env_cfg.get("primaryModel") or "未采集", "mono": True},
+        {"label": "备选 / 降级模型", "value": env_cfg.get("fallbackModel") or "未采集", "mono": True},
+        {"label": "生图模型池", "value": env_cfg.get("imageGenModel") or "未采集", "mono": True},
+        {"label": "视觉 / 追问模型", "value": env_cfg.get("visionFollowupModel") or "未采集", "mono": True},
+        {"label": "上下文压缩阈值", "value": env_cfg.get("compactionThreshold") or "未采集", "mono": True, "tabular": True},
+        {"label": "工具与沙箱限制", "value": env_cfg.get("toolLimits") or "未采集", "mono": True},
+    ]
     parts.extend(
         [
             '<section class="a4-section">',
-            f'<h2 class="a4-h2"><span>{"二、测试环境与基线配置" if include_header else heading_prefix + "环境配置"}</span>'
-            f'<span class="muted" style="font-size:7.5pt;font-weight:400;">{_esc(env_cfg.get("source") or "未采集")}</span></h2>',
-            '<div class="kv-grid">'
-            f'<div class="kv-item"><div class="kv-label">主对话模型</div><div class="kv-value mono">{_esc(env_cfg.get("primaryModel") or "未采集")}</div></div>'
-            f'<div class="kv-item"><div class="kv-label">备选 / 降级模型</div><div class="kv-value mono">{_esc(env_cfg.get("fallbackModel") or "未采集")}</div></div>'
-            f'<div class="kv-item"><div class="kv-label">生图模型池</div><div class="kv-value mono">{_esc(env_cfg.get("imageGenModel") or "未采集")}</div></div>'
-            f'<div class="kv-item"><div class="kv-label">视觉 / 追问模型</div><div class="kv-value mono">{_esc(env_cfg.get("visionFollowupModel") or "未采集")}</div></div>'
-            f'<div class="kv-item"><div class="kv-label">上下文压缩阈值</div><div class="kv-value mono tabular">{_esc(env_cfg.get("compactionThreshold") or "未采集")}</div></div>'
-            f'<div class="kv-item"><div class="kv-label">工具与沙箱限制</div><div class="kv-value mono">{_esc(env_cfg.get("toolLimits") or "未采集")}</div></div>'
-            '</div>',
+            _render_sec_heading(2, f"{heading_prefix}测试环境与基线配置", _esc(env_cfg.get("source") or "未采集")),
+            _render_kv_table(env_items),
             '</section>',
         ]
     )
 
-    # 三、能力域覆盖与用例执行明细
+    # 03 能力域覆盖与用例执行明细
     dom_rows = []
     for d in model["domainStats"]:
         status_note = "全部通过" if d["executed"] > 0 and d["passed"] == d["total"] else (
@@ -1848,7 +2277,7 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
             else ""
         )
         calib_html = (
-            '<p class="muted" style="font-size:7.6pt;margin:4px 0 0;"><strong>实测校准：</strong>'
+            '<p class="muted" style="font-size:7.2pt;margin:3px 0 0;"><strong>实测校准：</strong>'
             + _esc("；".join(c["calibrations"]))
             + "</p>"
             if c["calibrations"]
@@ -1864,7 +2293,7 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
         if cl.get("note"):
             meta_bits.append(str(cl["note"]))
         executed_blocks.append(
-            '<div class="case-block">'
+            f'<div class="case-block tone-{st}">'
             f'<div class="case-block-head"><span class="case-block-title"><span class="mono">{_esc(c["id"])}</span> · {_esc(c["title"])}</span>{_pill(sl, st)}</div>'
             f'<div class="case-block-meta">{_esc(" ｜ ".join(meta_bits))}</div>'
             f'<p class="case-block-summary"><strong>执行结论：</strong>{_esc(c["summary"] or c["goal"])}</p>'
@@ -1875,19 +2304,20 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
     parts.extend(
         [
             '<section class="a4-section">',
-            f'<h2 class="a4-h2"><span>{"三、能力域覆盖与用例执行明细" if include_header else heading_prefix + "用例执行明细"}</span></h2>',
+            _render_sec_heading(3, f"{heading_prefix}能力域覆盖与用例执行明细"),
             '<div class="a4-table-keep">',
             '<h3 class="a4-h3">3.1 核心能力域覆盖汇总</h3>',
             '<table class="a4-table"><thead><tr>'
             '<th>能力域</th><th class="align-center">能力标签数</th><th class="align-center">已执行 / 总数</th>'
             '<th class="align-center">通过 / 失败 / 阻塞</th><th class="align-center">域状态</th>'
             f'</tr></thead><tbody>{"".join(dom_rows)}</tbody></table></div>',
+            '<div class="a4-table-keep">',
             '<h3 class="a4-h3">3.2 全量用例执行总表</h3>',
             '<table class="a4-table"><thead><tr>'
             '<th style="width:10%">编号</th><th style="width:20%">用例名称</th><th style="width:9%" class="align-center">状态</th>'
             '<th style="width:9%" class="align-right">耗时</th><th style="width:13%">关键指标</th>'
             '<th style="width:9%" class="align-center">清理</th><th style="width:30%">结论摘要</th>'
-            f'</tr></thead><tbody>{"".join(overview_rows)}</tbody></table>',
+            f'</tr></thead><tbody>{"".join(overview_rows)}</tbody></table></div>',
         ]
     )
     if executed_blocks:
@@ -1900,7 +2330,7 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
         )
     parts.append('</section>')
 
-    # 四、观测轨迹与事实边界
+    # 04 观测轨迹、清理台账与事实边界
     trace_rows = []
     for c in model["cases"]:
         if c["status"] == "not_run":
@@ -1916,41 +2346,47 @@ def _render_single_suite_a4_body(model: dict[str, Any], *, heading_prefix: str =
             f'{"：" + _esc(cl["note"]) if cl.get("note") else ""}</td></tr>'
         )
     trace_html = (
-        '<table class="a4-table"><thead><tr>'
+        '<div class="a4-table-keep"><table class="a4-table"><thead><tr>'
         '<th style="width:11%">用例</th><th style="width:25%">threadId</th>'
         '<th style="width:34%">runId 列表</th><th style="width:30%">数据清理核验</th>'
-        f'</tr></thead><tbody>{"".join(trace_rows)}</tbody></table>'
+        f'</tr></thead><tbody>{"".join(trace_rows)}</tbody></table></div>'
         if trace_rows
         else '<p class="section-desc">当前无已执行用例的观测轨迹。</p>'
     )
 
-    def _note_card(title: str, items: list[str], fallback: str, badge_tone: str) -> str:
+    def _note_card(title: str, tag_en: str, items: list[str], fallback: str, tone: str) -> str:
         lis = "".join(f"<li>{_esc(x)}</li>" for x in (items if items else [fallback]))
         return (
-            '<div class="info-card">'
-            f'<div class="info-card-head"><h3 class="info-card-title">{_esc(title)}</h3>{_pill(title[:2], badge_tone)}</div>'
+            f'<div class="info-card tone-{tone}">'
+            f'<div class="info-card-head"><h3 class="info-card-title">{_esc(title)}</h3>'
+            f'<span class="info-card-tag">{_esc(tag_en)}</span></div>'
             f'<ul class="fact-list">{lis}</ul></div>'
         )
 
     parts.extend(
         [
             '<section class="a4-section">',
-            f'<h2 class="a4-h2"><span>{"四、观测轨迹、清理台账与事实边界" if include_header else heading_prefix + "观测轨迹与事实边界"}</span></h2>',
+            _render_sec_heading(4, f"{heading_prefix}观测轨迹、清理台账与事实边界"),
             trace_html,
             '<div class="cards-grid">'
-            + _note_card("已证实事实（Facts）", list(notes.get("facts") or []), "详见上述分步核验与证据。", "ok")
-            + _note_card("待验证推断（Inferences）", list(notes.get("inferences") or []), "暂无额外推断。", "brand")
-            + _note_card("缺失证据与限制（Gaps）", list(notes.get("gaps") or []), "未执行项已在上表单独列出。", "block")
-            + _note_card("口径校准（Calibrations）", list(notes.get("calibrations") or []), "暂无口径校准记录。", "neutral")
+            + _note_card("已证实事实", "FACTS", list(notes.get("facts") or []), "详见上述分步核验与证据。", "ok")
+            + _note_card("待验证推断", "INFERENCES", list(notes.get("inferences") or []), "暂无额外推断。", "brand")
+            + _note_card("缺失证据与限制", "GAPS", list(notes.get("gaps") or []), "未执行项已在上表单独列出。", "block")
+            + _note_card("口径校准记录", "CALIBRATIONS", list(notes.get("calibrations") or []), "暂无口径校准记录。", "neutral")
             + '</div>',
             '</section>',
         ]
     )
+
+    # 05 正式评审意见与签核栏（置于报告末尾）
+    if include_header:
+        parts.append(_render_sign_section(5, title="评审意见与签核"))
+
     return "\n".join(p for p in parts if p)
 
 
 def render_suite_a4_html(merged_payload: dict[str, Any], catalog: dict[str, Any]) -> str:
-    """将 kb-suite-001-report.v1（含单环境/合并/--compare-envs）渲染为正式 A4 HTML。"""
+    """将 kb-suite-001-report.v1（含单环境/合并/--compare-envs）渲染为商务权威风 A4 HTML。"""
     env_reports = merged_payload.get("environmentReports")
     if isinstance(env_reports, list) and env_reports:
         brand_svg = _extract_brand_svg()
@@ -1969,6 +2405,7 @@ def render_suite_a4_html(merged_payload: dict[str, Any], catalog: dict[str, Any]
                 f'<td class="mono">{_esc(m["meta"].get("runId") or "—")}</td></tr>'
             )
         body_parts = [
+            '<div class="masthead-bar"></div>',
             '<header class="doc-header"><div>'
             f'<div class="doc-brand-row">{brand_svg}<span class="doc-brand-divider"></span>'
             '<span class="doc-kicker">跨环境对比正式测试报告 · KB-SUITE-001</span></div>'
@@ -1976,18 +2413,20 @@ def render_suite_a4_html(merged_payload: dict[str, Any], catalog: dict[str, Any]
             '<p class="doc-subtitle">各环境数据独立统计，不跨环境合并汇总。</p>'
             '</div><div class="verdict-stamp tone-brand"><span class="verdict-stamp-label">对比模式</span>'
             f'<span class="verdict-stamp-value">{len(models)} 个环境</span></div></header>',
-            '<section class="a4-section"><h2 class="a4-h2"><span>一、各环境结果横向对比总览</span></h2>'
-            '<table class="a4-table"><thead><tr><th>环境</th><th class="align-center">结论</th><th class="align-center">通过率</th>'
+            '<section class="a4-section">'
+            + _render_sec_heading(1, "各环境结果横向对比总览")
+            + '<table class="a4-table"><thead><tr><th>环境</th><th class="align-center">结论</th><th class="align-center">通过率</th>'
             '<th class="align-center">通过/失败/阻塞/未执行</th><th class="align-center">数据清理</th><th>Run ID</th></tr></thead>'
-            f'<tbody>{"".join(cmp_rows)}</tbody></table>{_render_sign_table()}</section>',
+            f'<tbody>{"".join(cmp_rows)}</tbody></table></section>',
         ]
         for idx, m in enumerate(models, 1):
             env_name = str(m["meta"].get("env", "")).upper()
             body_parts.append(
-                f'<div style="break-before:page;page-break-before:always;"></div>'
-                f'<h2 class="a4-h2" style="margin-top:0;"><span>{_cn_index(idx + 1)}、{_esc(env_name)} 环境详细报告</span></h2>'
+                '<div style="break-before:page;page-break-before:always;"></div>'
+                + _render_sec_heading(idx + 1, f"{env_name} 环境详细报告")
                 + _render_single_suite_a4_body(m, heading_prefix=f"{env_name} · ", include_header=False)
             )
+        body_parts.append(_render_sign_section(len(models) + 2, title="评审意见与签核"))
         body_parts.append(
             '<footer class="doc-footer-note"><span>KuaiBuddy 统一测试报告规范 · 跨环境对比受控文档</span>'
             '<span class="mono">Schema: kb-suite-001-report.v1</span></footer>'
@@ -2016,7 +2455,7 @@ def render_suite_dingtalk_html(
     *,
     standalone_preview: bool = False,
 ) -> str:
-    """将 kb-suite-001-report.v1 渲染为 720px 钉钉执行简报截图 HTML。"""
+    """将 kb-suite-001-report.v1 渲染为深色品牌头图 + SVG 环形仪表战报截图 HTML。"""
     brand_svg = _extract_brand_svg()
     env_reports = merged_payload.get("environmentReports")
 
@@ -2029,33 +2468,39 @@ def render_suite_dingtalk_html(
             t = max(1, m["total"])
             pr = f"{m['passRate']:.1f}%" if m["passRate"] is not None else "—"
             env_cards.append(
-                f'<div style="border:1px solid #e5eaf1;border-radius:10px;padding:12px 14px;background:#ffffff;display:grid;gap:8px;">'
-                f'<div style="display:flex;justify-content:space-between;align-items:center;">'
-                f'<strong style="font-size:15px;color:#172033;">{_esc(str(m["meta"].get("env", "")).upper())} 环境</strong>'
+                '<div style="border:1px solid #e2e8f0;border-radius:12px;padding:12px 15px;background:#f8fafc;display:grid;gap:8px;">'
+                '<div style="display:flex;justify-content:space-between;align-items:center;">'
+                f'<strong style="font-size:15px;color:#0f172a;">{_esc(str(m["meta"].get("env", "")).upper())} 环境</strong>'
                 f'{_pill(m["verdictLabel"], m["verdictTone"])}</div>'
-                f'<div style="font-size:13px;color:#344155;">通过率 <strong class="tabular">{pr}</strong> · '
-                f'通过 <strong class="tabular">{c["passed"]}</strong> / 失败 <strong class="tabular">{c["failed"]}</strong> / '
-                f'阻塞 <strong class="tabular">{c["blocked"]}</strong> / 未执行 <strong class="tabular">{c["not_run"]}</strong></div>'
+                f'<div style="font-size:12.5px;color:#334155;">通过率 <strong class="tabular" style="color:#0f172a;">{pr}</strong> · '
+                f'<span style="color:#15803d;font-weight:700;">{c["passed"]} 过</span> · '
+                f'<span style="color:#b91c1c;font-weight:700;">{c["failed"]} 败</span> · '
+                f'<span style="color:#b45309;font-weight:700;">{c["blocked"]} 阻</span> · '
+                f'<span style="color:#64748b;font-weight:700;">{c["not_run"]} 未</span></div>'
                 '<div class="dist-bar">'
                 f'<div class="dist-seg ok" style="width:{c["passed"]/t*100:.1f}%"></div>'
                 f'<div class="dist-seg fail" style="width:{c["failed"]/t*100:.1f}%"></div>'
                 f'<div class="dist-seg block" style="width:{c["blocked"]/t*100:.1f}%"></div>'
                 f'<div class="dist-seg notrun" style="width:{c["not_run"]/t*100:.1f}%"></div>'
                 '</div>'
-                f'<div style="font-size:12px;color:#667085;">{_esc(m["headline"])}</div>'
+                f'<div style="font-size:12px;color:#64748b;">{_esc(m["headline"])}</div>'
                 '</div>'
             )
         card = (
             '<div class="dt-card">'
-            f'<div class="dt-topbar"><div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">跨环境回归简报</span></div>'
-            f'<div class="dt-badges">{_pill("KB-SUITE-001", "brand")}{_pill(envs_txt, "neutral")}</div></div>'
-            f'<div class="dt-body">'
-            f'<div class="dt-head"><div><h1 class="dt-title">KuaiBuddy 跨环境回归对比</h1>'
-            '<p class="dt-sub">各环境独立统计，不跨环境混合计算通过率</p></div>'
-            f'<span class="pill pill-brand pill-lg">{len(models)} 个环境</span></div>'
-            f'<div style="display:grid;gap:10px;">{"".join(env_cards)}</div>'
+            '<div class="dt-accent-bar tone-brand"></div>'
+            '<div class="dt-hero">'
+            '<div class="dt-hero-top">'
+            f'<div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">跨环境回归简报</span></div>'
+            f'<div class="dt-hero-badges"><span class="dt-hpill">KB-SUITE-001</span><span class="dt-hpill">{_esc(envs_txt)}</span></div>'
             '</div>'
-            '<div class="dt-footer"><span>口径：<strong>北京时间 (+08:00)</strong></span><span>完整分步证据详见 A4 正式测试报告</span></div>'
+            '<div class="dt-hero-title-row">'
+            '<div><h1 class="dt-title">KuaiBuddy 跨环境回归对比</h1>'
+            '<p class="dt-sub">各环境独立统计，不跨环境混合计算通过率</p></div>'
+            f'<span class="dt-verdict-badge tone-brand">{len(models)} 个环境</span>'
+            '</div></div>'
+            f'<div class="dt-body"><div style="display:grid;gap:10px;">{"".join(env_cards)}</div></div>'
+            '<div class="dt-footer"><span>口径：<strong>北京时间 (+08:00)</strong></span><span>完整分步证据详见 A4 正式报告</span></div>'
             '</div>'
         )
         return _wrap_dingtalk_html(f"KB-SUITE-001 跨环境简报 ({envs_txt})", card, standalone_preview=standalone_preview)
@@ -2065,26 +2510,33 @@ def render_suite_dingtalk_html(
     counts = model["counts"]
     total = max(1, model["total"])
     env_raw = str(meta.get("env") or "preprod")
-    env_label, env_tone = ENV_DISPLAY_MAP.get(env_raw, (env_raw, "brand"))
+    env_label, _ = ENV_DISPLAY_MAP.get(env_raw, (env_raw, "brand"))
     suite_id = meta.get("suiteId") or "KB-SUITE-001"
-    pass_rate_txt = f"{model['passRate']:.1f}%" if model["passRate"] is not None else "—"
     cleanup_lbl = CLEANUP_LABEL_MAP.get(model["cleanupStatus"], model["cleanupStatus"])
     cleanup_tone = "ok" if model["cleanupVerified"] else ("fail" if model["cleanupStatus"] == "failed" else "block")
     dur_txt = _fmt_duration(meta.get("durationMs"))
     pts_txt = f"{meta['pointsConsumed']} 积分" if meta.get("pointsConsumed") is not None else "未统计积分"
 
-    # 置顶失败/阻塞警示
+    ring_tone = "ok" if model["verdictTone"] == "ok" else (
+        "fail" if counts["failed"] > 0 else ("block" if counts["blocked"] > 0 else "brand")
+    )
+    ring_html = _render_ring_svg(model["passRate"], ring_tone, "执行通过率")
+
     alert_items = []
     for c in model["cases"]:
         if c["status"] == "failed":
             alert_items.append(
-                f'<div class="dt-alert fail"><strong>【失败】{_esc(c["id"])} · {_esc(c["title"])}：</strong>'
-                f'{_esc(c["summary"] or c["title"])}</div>'
+                '<div class="dt-alert fail">'
+                '<span class="dt-alert-tag">失败</span>'
+                f'<span class="dt-alert-text"><strong>{_esc(c["id"])} · {_esc(c["title"])}：</strong>'
+                f'{_esc(c["summary"] or c["title"])}</span></div>'
             )
         elif c["status"] == "blocked":
             alert_items.append(
-                f'<div class="dt-alert block"><strong>【阻塞】{_esc(c["id"])} · {_esc(c["title"])}：</strong>'
-                f'{_esc(c["summary"] or c["title"])}</div>'
+                '<div class="dt-alert block">'
+                '<span class="dt-alert-tag">阻塞</span>'
+                f'<span class="dt-alert-text"><strong>{_esc(c["id"])} · {_esc(c["title"])}：</strong>'
+                f'{_esc(c["summary"] or c["title"])}</span></div>'
             )
     alerts_html = (
         f'<div><h3 class="dt-sec-title">异常与阻塞项置顶</h3><div class="dt-alerts">{"".join(alert_items)}</div></div>'
@@ -2092,7 +2544,6 @@ def render_suite_dingtalk_html(
         else ""
     )
 
-    # 紧凑已执行用例表（失败/阻塞排前面）
     order = {"failed": 0, "blocked": 1, "passed": 2}
     executed_cases = sorted(
         [c for c in model["cases"] if c["status"] != "not_run"],
@@ -2111,7 +2562,7 @@ def render_suite_dingtalk_html(
             f'<tr{tr_cls}>'
             f'<th class="mono" style="white-space:nowrap;">{_esc(c["id"])}</th>'
             f'<td>{_esc(c["title"])}</td>'
-            f'<td class="tabular" style="color:#667085;white-space:nowrap;">{_esc(" · ".join(bits))}</td>'
+            f'<td class="tabular" style="color:#64748b;white-space:nowrap;">{_esc(" · ".join(bits))}</td>'
             f'<td style="text-align:right;">{_pill(sl, st)}</td>'
             '</tr>'
         )
@@ -2136,9 +2587,9 @@ def render_suite_dingtalk_html(
         else ""
     )
 
-    badges = [_pill(env_label, env_tone)]
+    hero_badges = [f'<span class="dt-hpill">{_esc(env_label)}</span>']
     if model["isDemo"]:
-        badges.append(_pill("演示样例", "neutral"))
+        hero_badges.append('<span class="dt-hpill">演示样例</span>')
 
     time_str = meta.get("finishedAt") or meta.get("startedAt") or "北京时间 (+08:00)"
     primary_model = str(model["envConfig"].get("primaryModel") or meta.get("modelSummary") or "未采集")
@@ -2146,47 +2597,46 @@ def render_suite_dingtalk_html(
 
     card = (
         '<div class="dt-card">'
-        '<div class="dt-topbar">'
-        f'<div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">测试执行简报</span></div>'
-        f'<div class="dt-badges">{"".join(badges)}</div>'
+        f'<div class="dt-accent-bar tone-{model["verdictTone"]}"></div>'
+        '<div class="dt-hero">'
+        '<div class="dt-hero-top">'
+        f'<div class="dt-brand">{brand_svg}<span class="dt-divider"></span><span class="dt-kind">测试执行战报</span></div>'
+        f'<div class="dt-hero-badges">{"".join(hero_badges)}</div>'
         '</div>'
-        '<div class="dt-body">'
-        '<div class="dt-head">'
+        '<div class="dt-hero-title-row">'
         f'<div><h1 class="dt-title">{_esc(suite_id)} 核心能力回归</h1>'
-        f'<p class="dt-sub">任务：{_esc(meta.get("taskId") or "无（单次请求）")} · 模型：{_esc(primary_model[:34])}</p></div>'
-        f'<span class="pill pill-{model["verdictTone"]} pill-lg">{_esc(model["verdictLabel"])}</span>'
+        f'<p class="dt-sub">任务：{_esc(meta.get("taskId") or "无（单次请求）")} · 模型：{_esc(primary_model)}</p></div>'
+        f'<span class="dt-verdict-badge tone-{model["verdictTone"]}">{_esc(model["verdictLabel"])}</span>'
         '</div>'
-        f'<div class="dt-verdict tone-{model["verdictTone"]}">'
+        '<div class="dt-hero-summary">'
         f'<p class="dt-headline">{_esc(model["headline"])}</p>'
         f'<p class="dt-rec"><strong>建议：</strong>{_esc(model["recommendation"])}</p>'
         '</div>'
-        '<div class="dt-kpis">'
-        f'<div class="dt-kpi tone-{model["verdictTone"]}"><div class="dt-kpi-label">执行通过率</div>'
-        f'<div class="dt-kpi-val tabular">{_esc(pass_rate_txt)}</div>'
-        f'<div class="dt-kpi-sub tabular">{counts["passed"]} 通过 / {model["executed"]} 已执行</div></div>'
-        f'<div class="dt-kpi tone-brand"><div class="dt-kpi-label">覆盖用例</div>'
-        f'<div class="dt-kpi-val tabular">{model["total"] - counts["not_run"]}/{model["total"]}</div>'
-        f'<div class="dt-kpi-sub tabular">覆盖率 {model["covRate"]:.0f}%</div></div>'
-        '<div class="dt-kpi tone-brand"><div class="dt-kpi-label">耗时与积分</div>'
-        f'<div class="dt-kpi-val tabular" style="font-size:17px;">{_esc(dur_txt)}</div>'
-        f'<div class="dt-kpi-sub tabular">{_esc(pts_txt)}</div></div>'
-        f'<div class="dt-kpi tone-{cleanup_tone}"><div class="dt-kpi-label">数据自清理</div>'
-        f'<div class="dt-kpi-val" style="font-size:17px;">{_esc(cleanup_lbl)}</div>'
-        f'<div class="dt-kpi-sub">{_esc(str(meta.get("cleanupNote") or "")[:20] or "核验记录见详情")}</div></div>'
         '</div>'
-        '<div class="dist-wrap">'
+        '<div class="dt-body">'
+        '<div class="dt-gauge-panel">'
+        f'{ring_html}'
+        '<div class="dt-stats-side">'
+        '<div class="dt-state-grid">'
+        f'<div class="dt-state-tile ok"><div class="dt-state-num">{counts["passed"]}</div><div class="dt-state-lbl">通过</div></div>'
+        f'<div class="dt-state-tile fail"><div class="dt-state-num">{counts["failed"]}</div><div class="dt-state-lbl">失败</div></div>'
+        f'<div class="dt-state-tile block"><div class="dt-state-num">{counts["blocked"]}</div><div class="dt-state-lbl">阻塞</div></div>'
+        f'<div class="dt-state-tile notrun"><div class="dt-state-num">{counts["not_run"]}</div><div class="dt-state-lbl">未执行</div></div>'
+        '</div>'
+        '<div class="dt-meta-chips">'
+        f'<span class="dt-chip">覆盖 <strong>{model["total"] - counts["not_run"]}/{model["total"]}</strong>（{model["covRate"]:.0f}%）</span>'
+        f'<span class="dt-chip">耗时 <strong>{_esc(dur_txt)}</strong></span>'
+        f'<span class="dt-chip">消耗 <strong>{_esc(pts_txt)}</strong></span>'
+        f'<span class="dt-chip {cleanup_tone}">清理：<strong>{_esc(cleanup_lbl)}</strong></span>'
+        '</div>'
         '<div class="dist-bar">'
         f'<div class="dist-seg ok" style="width:{counts["passed"]/total*100:.1f}%"></div>'
         f'<div class="dist-seg fail" style="width:{counts["failed"]/total*100:.1f}%"></div>'
         f'<div class="dist-seg block" style="width:{counts["blocked"]/total*100:.1f}%"></div>'
         f'<div class="dist-seg notrun" style="width:{counts["not_run"]/total*100:.1f}%"></div>'
         '</div>'
-        '<div class="dist-legend">'
-        f'<span><i class="dot ok"></i>通过 <strong class="tabular">{counts["passed"]}</strong></span>'
-        f'<span><i class="dot fail"></i>失败 <strong class="tabular">{counts["failed"]}</strong></span>'
-        f'<span><i class="dot block"></i>阻塞 <strong class="tabular">{counts["blocked"]}</strong></span>'
-        f'<span><i class="dot notrun"></i>未执行 <strong class="tabular">{counts["not_run"]}</strong></span>'
-        '</div></div>'
+        '</div>'
+        '</div>'
         f'{alerts_html}'
         f'{table_html}'
         f'{not_run_note}'
