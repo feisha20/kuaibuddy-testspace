@@ -910,13 +910,63 @@ pre.kb-code {
   .panel-card { padding: 16px; }
 }
 
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
 @media print {
+  :root {
+    color-scheme: light !important;
+    --kb-bg: var(--l-bg);
+    --kb-bg-subtle: var(--l-bg-subtle);
+    --kb-surface: var(--l-surface);
+    --kb-surface-muted: var(--l-surface-muted);
+    --kb-hover: var(--l-hover);
+    --kb-text-strong: var(--l-text-strong);
+    --kb-text: var(--l-text);
+    --kb-text-sec: var(--l-text-sec);
+    --kb-text-muted: var(--l-text-muted);
+    --kb-border: var(--l-border);
+    --kb-border-strong: var(--l-border-strong);
+    --kb-brand: var(--l-brand);
+    --kb-brand-hover: var(--l-brand-hover);
+    --kb-brand-soft: var(--l-brand-soft);
+    --kb-brand-border: var(--l-brand-border);
+    --kb-ok: var(--l-ok);
+    --kb-ok-bg: var(--l-ok-bg);
+    --kb-ok-border: var(--l-ok-border);
+    --kb-fail: var(--l-fail);
+    --kb-fail-bg: var(--l-fail-bg);
+    --kb-fail-border: var(--l-fail-border);
+    --kb-block: var(--l-block);
+    --kb-block-bg: var(--l-block-bg);
+    --kb-block-border: var(--l-block-border);
+    --kb-notrun: var(--l-notrun);
+    --kb-notrun-bg: var(--l-notrun-bg);
+    --kb-notrun-border: var(--l-notrun-border);
+  }
+  html, body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .topbar-actions, .toast { display: none !important; }
-  .topbar { position: static; backdrop-filter: none; }
-  body { background: #ffffff; color: #111827; }
-  .panel-card, .kpi-card, .compare-card, .info-card {
+  .topbar { position: static; backdrop-filter: none; background: #ffffff; border-bottom: 1.5px solid #172033; }
+  .shell { max-width: none; padding: 10px 0 0; gap: 12px; }
+  .panel-card, .kpi-card, .compare-card, .info-card, .callout, .timeline-item {
     box-shadow: none;
     break-inside: avoid;
+    page-break-inside: avoid;
   }
-  .table-wrapper { max-block-size: none; overflow: visible; }
+  h1, h2, h3, .section-head { break-after: avoid; page-break-after: avoid; }
+  .table-wrapper { max-block-size: none; overflow: visible; container-type: normal; }
+  table.kb-table { display: table !important; width: 100%; border-collapse: collapse; }
+  table.kb-table thead { display: table-header-group !important; position: static; }
+  table.kb-table tbody { display: table-row-group !important; }
+  table.kb-table tr { display: table-row !important; margin: 0; border: 0; break-inside: avoid; }
+  table.kb-table th, table.kb-table td { display: table-cell !important; position: static !important; border: 0.6pt solid #dce3ec; }
+  table.kb-table td[data-label]::before { content: none !important; }
+  details.kb-details pre.kb-code { display: block !important; }
 }

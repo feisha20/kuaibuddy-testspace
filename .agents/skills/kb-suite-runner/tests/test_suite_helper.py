@@ -399,6 +399,99 @@ class SuiteHelperTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("交叉校验失败", res.stderr)
 
+    def test_dual_format_export_and_gate_blocking(self) -> None:
+        export_mod_dir = REPO_ROOT / "templates" / "report-base"
+        if str(export_mod_dir) not in sys.path:
+            sys.path.insert(0, str(export_mod_dir))
+        import export_formats as ef  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            a4_html = tdir / "report-a4.html"
+            dt_html = tdir / "report-dingtalk.html"
+
+            res = run_cli(
+                "check-and-render",
+                "--data",
+                str(SAMPLE_JSON),
+                "--a4-html",
+                str(a4_html),
+                "--dingtalk-html",
+                str(dt_html),
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            a4_text = a4_html.read_text(encoding="utf-8")
+            dt_text = dt_html.read_text(encoding="utf-8")
+            self.assertIn("size: A4 portrait", a4_text)
+            self.assertIn("评审签核栏", a4_text)
+            self.assertIn("CASE-05", dt_text)
+            self.assertIn("异常与阻塞项置顶", dt_text)
+
+            # 脱敏门禁必须拦截双格式导出
+            bad = json.loads(SAMPLE_JSON.read_text(encoding="utf-8"))
+            bad["aiSummary"]["headline"] = "泄露 .runtime/scratch/secret"
+            bad_json = tdir / "bad.json"
+            bad_json.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            blocked_a4 = tdir / "blocked-a4.html"
+            blocked_res = run_cli(
+                "check-and-render",
+                "--data",
+                str(bad_json),
+                "--a4-html",
+                str(blocked_a4),
+            )
+            self.assertEqual(blocked_res.returncode, 1)
+            self.assertFalse(blocked_a4.exists())
+
+            # 跨环境对比模式下也支持双格式 HTML
+            preprod_doc = make_valid_payload(tdir, run_id="RUN-CMP-P", case_id="CASE-01")
+            test_doc = make_valid_payload(tdir, run_id="RUN-CMP-T", case_id="CASE-01")
+            test_doc["meta"]["env"] = "test"
+            test_doc["meta"]["langfuseEnv"] = "test"
+            p_file = tdir / "preprod.json"
+            t_file = tdir / "test.json"
+            p_file.write_text(json.dumps(preprod_doc, ensure_ascii=False), encoding="utf-8")
+            t_file.write_text(json.dumps(test_doc, ensure_ascii=False), encoding="utf-8")
+            cmp_a4 = tdir / "cmp-a4.html"
+            cmp_dt = tdir / "cmp-dt.html"
+            cmp_res = run_cli(
+                "check-and-render",
+                "--compare-envs",
+                "--data",
+                str(t_file),
+                "--data",
+                str(p_file),
+                "--a4-html",
+                str(cmp_a4),
+                "--dingtalk-html",
+                str(cmp_dt),
+            )
+            self.assertEqual(cmp_res.returncode, 0, cmp_res.stderr)
+            self.assertIn("跨环境对比正式测试报告", cmp_a4.read_text(encoding="utf-8"))
+            self.assertIn("跨环境回归简报", cmp_dt.read_text(encoding="utf-8"))
+
+            if ef.find_chromium_binary():
+                pdf_out = tdir / "report-a4.pdf"
+                png_out = tdir / "report-dingtalk.png"
+                exp_res = run_cli(
+                    "check-and-render",
+                    "--data",
+                    str(SAMPLE_JSON),
+                    "--a4-pdf",
+                    str(pdf_out),
+                    "--dingtalk-png",
+                    str(png_out),
+                )
+                self.assertEqual(exp_res.returncode, 0, exp_res.stderr)
+                self.assertTrue(pdf_out.read_bytes().startswith(b"%PDF-"))
+                png_bytes = png_out.read_bytes()
+                self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+                import struct
+                w, h = struct.unpack(">II", png_bytes[16:24])
+                self.assertEqual(w, 1440)
+                self.assertGreater(h, 400)
+                self.assertLess(h, 3600)
+
 
 if __name__ == "__main__":
     unittest.main()

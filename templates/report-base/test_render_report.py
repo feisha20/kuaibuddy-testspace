@@ -170,6 +170,73 @@ class RenderReportTest(unittest.TestCase):
                 f"tokens.css 与 kb-suite-001-report.html 在 {tok} 不一致",
             )
 
+    def test_a4_and_dingtalk_html_structure_and_security(self) -> None:
+        import export_formats as ef  # noqa: PLC0415
+
+        doc = copy.deepcopy(self.sample)
+        doc["meta"]["title"] = '<script>alert("xss")</script> 正式测试'
+        a4_html = ef.render_generic_a4_html(doc)
+        dt_html = ef.render_generic_dingtalk_html(doc)
+
+        self.assertIn("size: A4 portrait", a4_html)
+        self.assertIn("评审签核栏", a4_html)
+        self.assertNotIn('<script>alert("xss")</script>', a4_html)
+        self.assertIn("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;", a4_html)
+        self.assertNotRegex(a4_html, r'<link[^>]+href=["\']https?://')
+
+        self.assertIn("dt-capture", dt_html)
+        self.assertIn("rgb(1, 254, 2)", dt_html)
+        self.assertNotIn('<script>alert("xss")</script>', dt_html)
+        self.assertNotRegex(dt_html, r'<script[^>]+src=["\']https?://')
+
+        # 凭据红线仍阻断导出
+        bad = copy.deepcopy(self.sample)
+        bad["summary"]["headline"] = "Bearer abcdefghijklmnopqrstuvwxyz123456"
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = rr.main([
+                "--data", str(_write_json(Path(tmp) / "bad.json", bad)),
+                "--a4-html", str(Path(tmp) / "a4.html"),
+                "--dingtalk-html", str(Path(tmp) / "dt.html"),
+            ])
+            self.assertEqual(rc, 1)
+            self.assertFalse((Path(tmp) / "a4.html").exists())
+            self.assertFalse((Path(tmp) / "dt.html").exists())
+
+    def test_export_browser_override_error_and_real_render(self) -> None:
+        import os
+        import export_formats as ef  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("KB_REPORT_BROWSER")
+            os.environ["KB_REPORT_BROWSER"] = str(Path(tmp) / "nonexistent-chrome")
+            try:
+                rc = rr.main(["--sample", "--a4-pdf", str(Path(tmp) / "fail.pdf")])
+                self.assertEqual(rc, 2)
+            finally:
+                if old is None:
+                    os.environ.pop("KB_REPORT_BROWSER", None)
+                else:
+                    os.environ["KB_REPORT_BROWSER"] = old
+
+            if ef.find_chromium_binary():
+                pdf_out = Path(tmp) / "sample-a4.pdf"
+                png_out = Path(tmp) / "sample-dingtalk.png"
+                rc = rr.main(["--sample", "--a4-pdf", str(pdf_out), "--dingtalk-png", str(png_out)])
+                self.assertEqual(rc, 0)
+                self.assertTrue(pdf_out.read_bytes().startswith(b"%PDF-"))
+                png_bytes = png_out.read_bytes()
+                self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+                import struct
+                w, h = struct.unpack(">II", png_bytes[16:24])
+                self.assertEqual(w, 1440)
+                self.assertGreater(h, 400)
+                self.assertLess(h, 3600)
+
+
+def _write_json(path: Path, data: dict) -> Path:
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
 
 if __name__ == "__main__":
     unittest.main()

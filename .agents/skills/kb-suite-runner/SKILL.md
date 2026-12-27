@@ -122,10 +122,14 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render \
   --data "<RUN_DIR>/artifacts/report-data.json" --check-only
 
-# 校验并生成单次独立 HTML 报告
+# 校验并生成单次独立 HTML 报告（可按需同时导出 A4 正式报告 PDF 与钉钉 2x 长图 PNG）
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render \
   --data "<RUN_DIR>/artifacts/report-data.json" \
-  --out "<RUN_DIR>/artifacts/report.html"
+  --out "<RUN_DIR>/artifacts/report.html" \
+  --a4-pdf "<RUN_DIR>/artifacts/report-a4.pdf" \
+  --dingtalk-png "<RUN_DIR>/artifacts/report-dingtalk.png"
+
+# run_suite.py 也支持 --export-a4 / --export-dingtalk / --export-deliverables 快捷开关
 
 # 同环境、同测试集版本、同数据类型才能合并。每例记录来源 Run，后传入的同 ID 结果覆盖前者
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render \
@@ -142,5 +146,5 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render 
 
 ### 步骤 6：交付结果与安全红线
 
-- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html` 的可点击链接（落盘 Markdown 内一律用工作区相对路径；向用户回复时按宿主环境适配：支持 `file://` 的客户端用 `file://` 绝对路径并附 HTML Artifact 预览，DSH 等宿主用工作区相对路径）；回复中涉及执行时间或日志时间点统一使用北京时间（`+08:00`）。
+- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html`（及按需生成的 `report-a4.pdf`、`report-dingtalk.png`）的可点击链接（落盘 Markdown 内一律用工作区相对路径；向用户回复时按宿主环境适配：支持 `file://` 的客户端用 `file://` 绝对路径并附 HTML Artifact 预览，DSH 等宿主用工作区相对路径）；回复中涉及执行时间或日志时间点统一使用北京时间（`+08:00`）。
 - 安全红线：不在对话、脚本、日志或报告中输出凭据/Token/未经脱敏的生产客户信息；不擅自启动浏览器进行 UI 操作；不自动提交或推送 Git。

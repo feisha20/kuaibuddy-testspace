@@ -556,6 +556,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--skip-login", action="store_true", help="跳过预检 login --force，直接复用既有环境令牌缓存")
     parser.add_argument("--allow-manual-schedule-trigger", action="store_true", help="在 CASE-06 阻塞时记录手工触发校准说明")
     parser.add_argument("--no-render", action="store_true", help="仅校验 report-data.json 三道门禁，不输出 HTML 报告")
+    parser.add_argument("--export-a4", action="store_true", help="额外导出 artifacts/report-a4.pdf 正式 A4 纸测试报告")
+    parser.add_argument("--export-dingtalk", action="store_true", help="额外导出 artifacts/report-dingtalk.png 钉钉执行简报截图")
+    parser.add_argument("--export-deliverables", action="store_true", help="快捷开关：同时导出 report-a4.pdf 与 report-dingtalk.png")
     parser.add_argument("--dry-run", action="store_true", help="仅打印执行计划、阶段调度与解析结果，不产生网络调用或磁盘写入")
     parser.add_argument("--confirm-prod", action="store_true", help="针对 --env prod 的显式授权二次确认开关")
     return parser.parse_args(argv)
@@ -732,12 +735,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     report_json_path.write_text(serialized, encoding="utf-8")
 
-    # 通过三道质量门禁校验并按需渲染 HTML
+    # 通过三道质量门禁校验并按需渲染 HTML / A4 PDF / 钉钉截图
     gate_cmd = [sys.executable, str(SUITE_HELPER), "check-and-render", "--data", str(report_json_path)]
     if args.no_render:
         gate_cmd.append("--check-only")
     else:
         gate_cmd.extend(["--out", str(run_dir / "artifacts" / "report.html")])
+        if args.export_a4 or args.export_deliverables:
+            gate_cmd.extend(["--a4-pdf", str(run_dir / "artifacts" / "report-a4.pdf")])
+        if args.export_dingtalk or args.export_deliverables:
+            gate_cmd.extend(["--dingtalk-png", str(run_dir / "artifacts" / "report-dingtalk.png")])
 
     gate_proc = subprocess.run(gate_cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
     if gate_proc.stdout:

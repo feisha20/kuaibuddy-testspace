@@ -747,7 +747,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--out",
-        help="输出独立 HTML 报告路径",
+        help="输出独立交互式 HTML 报告路径",
+    )
+    parser.add_argument(
+        "--a4-html",
+        help="输出 A4 纸正式测试报告 HTML 路径",
+    )
+    parser.add_argument(
+        "--a4-pdf",
+        help="输出 A4 纸正式测试报告 PDF 路径",
+    )
+    parser.add_argument(
+        "--dingtalk-html",
+        help="输出钉钉执行结果简报卡片 HTML 路径",
+    )
+    parser.add_argument(
+        "--dingtalk-png",
+        help="输出钉钉执行结果简报 @2x 自动裁边 PNG 路径",
     )
     parser.add_argument(
         "--validate-only",
@@ -839,8 +855,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.data:
         print("[render_suite_report] 错误：必须提供 --data（或改用 --check-suite / --preview-suite / --sync-template）", file=sys.stderr)
         return 2
-    if not args.validate_only and not args.out:
-        print("[render_suite_report] 错误：非 --validate-only 模式下必须提供 --out", file=sys.stderr)
+    has_output = any((args.out, args.a4_html, args.a4_pdf, args.dingtalk_html, args.dingtalk_png))
+    if not args.validate_only and not has_output:
+        print(
+            "[render_suite_report] 错误：非 --validate-only 模式下必须至少提供 --out / --a4-html / --a4-pdf / --dingtalk-html / --dingtalk-png 之一",
+            file=sys.stderr,
+        )
         return 2
 
     # 两个 CLI 共用门禁，避免从底层渲染入口绕过外发脱敏与证据核验。

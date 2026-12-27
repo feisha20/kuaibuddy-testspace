@@ -604,7 +604,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--data", help="输入 JSON 数据文件路径（kb-generic-report.v1）")
     src.add_argument("--sample", action="store_true", help="使用内置虚构示例 sample.json 渲染")
-    parser.add_argument("--out", help="输出 HTML 文件路径（传 '-' 输出到标准输出；--check-only 时可省略）")
+    parser.add_argument("--out", help="输出交互式 HTML 文件路径（传 '-' 输出到标准输出）")
+    parser.add_argument("--a4-html", help="输出 A4 纸正式测试报告 HTML 文件路径")
+    parser.add_argument("--a4-pdf", help="输出 A4 纸正式测试报告 PDF 文件路径（调用本机无头 Chrome/Chromium）")
+    parser.add_argument("--dingtalk-html", help="输出钉钉执行结果简报卡片 HTML 预览文件路径")
+    parser.add_argument("--dingtalk-png", help="输出钉钉执行结果简报 @2x 自动裁边 PNG 截图路径")
     parser.add_argument("--check-only", action="store_true", help="仅执行结构校验与脱敏/凭据门禁，不生成文件")
     parser.add_argument(
         "--allow-internal",
@@ -636,23 +640,65 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[OK] 校验通过：{src_path}（schema={SCHEMA_VERSION}，allow_internal={args.allow_internal}）")
         return 0
 
-    if not args.out:
-        print("[ERROR] 未指定 --out（若仅校验请使用 --check-only）", file=sys.stderr)
+    has_output = any((args.out, args.a4_html, args.a4_pdf, args.dingtalk_html, args.dingtalk_png))
+    if not has_output:
+        print(
+            "[ERROR] 未指定任何输出参数（请指定 --out / --a4-html / --a4-pdf / --dingtalk-html / --dingtalk-png，或使用 --check-only）",
+            file=sys.stderr,
+        )
         return 1
 
-    html_out = render_html(
-        payload,
-        template_path=Path(args.template),
-        tokens_path=Path(args.tokens),
-        allow_internal=args.allow_internal,
-    )
-    if args.out == "-":
-        sys.stdout.write(html_out)
-    else:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(html_out, encoding="utf-8")
-        print(f"[OK] 已生成标准 HTML 报告：{out_path}（{len(html_out.encode('utf-8'))} 字节）")
+    if args.out:
+        html_out = render_html(
+            payload,
+            template_path=Path(args.template),
+            tokens_path=Path(args.tokens),
+            allow_internal=args.allow_internal,
+        )
+        if args.out == "-":
+            sys.stdout.write(html_out)
+        else:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(html_out, encoding="utf-8")
+            print(f"[OK] 已生成标准 HTML 报告：{out_path}（{len(html_out.encode('utf-8'))} 字节）")
+
+    if any((args.a4_html, args.a4_pdf, args.dingtalk_html, args.dingtalk_png)):
+        if str(BASE_DIR) not in sys.path:
+            sys.path.insert(0, str(BASE_DIR))
+        import export_formats as ef  # noqa: PLC0415
+
+        try:
+            if args.a4_html or args.a4_pdf:
+                a4_html = ef.render_generic_a4_html(payload, allow_internal=args.allow_internal)
+                if args.a4_html:
+                    p = Path(args.a4_html)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(a4_html, encoding="utf-8")
+                    print(f"[OK] 已生成 A4 正式测试报告 HTML：{p}（{len(a4_html.encode('utf-8'))} 字节）")
+                if args.a4_pdf:
+                    p = ef.export_a4_pdf(a4_html, Path(args.a4_pdf))
+                    print(f"[OK] 已生成 A4 正式测试报告 PDF：{p}（{p.stat().st_size} 字节）")
+
+            if args.dingtalk_html:
+                dt_preview = ef.render_generic_dingtalk_html(
+                    payload, allow_internal=args.allow_internal, standalone_preview=True
+                )
+                p = Path(args.dingtalk_html)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(dt_preview, encoding="utf-8")
+                print(f"[OK] 已生成钉钉简报 HTML：{p}（{len(dt_preview.encode('utf-8'))} 字节）")
+
+            if args.dingtalk_png:
+                dt_capture = ef.render_generic_dingtalk_html(
+                    payload, allow_internal=args.allow_internal, standalone_preview=False
+                )
+                p, dims = ef.export_dingtalk_png(dt_capture, Path(args.dingtalk_png))
+                print(f"[OK] 已生成钉钉简报 PNG：{p}（{dims[0]}×{dims[1]} px，{p.stat().st_size} 字节）")
+        except ef.ExportError as exc:
+            print(f"[ERROR] 导出失败：{exc}", file=sys.stderr)
+            return 2
+
     return 0
 
 

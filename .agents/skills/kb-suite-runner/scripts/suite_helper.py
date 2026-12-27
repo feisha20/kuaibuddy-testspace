@@ -312,7 +312,15 @@ def _valid_evidence(ref: object, run_dir: Path | None, case_id: str) -> bool:
         return False
     rel = Path(ref)
     if (len(rel.parts) < 2 or rel.parts[0] not in {"artifacts", "logs", "screenshots"}
-            or ".." in rel.parts or rel.name in {"report-data.json", "report.html"}):
+            or ".." in rel.parts
+            or rel.name in {
+                "report-data.json",
+                "report.html",
+                "report-a4.pdf",
+                "report-a4.html",
+                "report-dingtalk.png",
+                "report-dingtalk.html",
+            }):
         return False
     if re.fullmatch(r"case[0-9]+", rel.parts[1]) and rel.parts[1] != case_id.lower().replace("-", ""):
         return False
@@ -444,9 +452,33 @@ def review_summary(report: dict, catalog: dict) -> str:
             f"未执行 {missing}，清理 {cleanup}，发版评审 {review}")
 
 
+def load_export_module(root: Path | None = None):
+    """加载 templates/report-base/export_formats.py，复用双格式导出引擎。"""
+    base = root if root is not None else DEFAULT_ROOT
+    candidate = base / "templates" / "report-base" / "export_formats.py"
+    if not candidate.is_file():
+        candidate = DEFAULT_ROOT / "templates" / "report-base" / "export_formats.py"
+    if not candidate.is_file():
+        raise FileNotFoundError(f"找不到多格式导出脚本：{candidate}")
+    spec = importlib.util.spec_from_file_location("kb_report_export_formats", str(candidate))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载模块 spec：{candidate}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def cmd_check_and_render(args: argparse.Namespace) -> int:
-    if not args.check_only and not args.out:
-        print("[suite_helper] 错误：未设 --check-only 时必须提供 --out", file=sys.stderr)
+    a4_html_out = getattr(args, "a4_html", None)
+    a4_pdf_out = getattr(args, "a4_pdf", None)
+    dingtalk_html_out = getattr(args, "dingtalk_html", None)
+    dingtalk_png_out = getattr(args, "dingtalk_png", None)
+    has_output = any((args.out, a4_html_out, a4_pdf_out, dingtalk_html_out, dingtalk_png_out))
+    if not args.check_only and not has_output:
+        print(
+            "[suite_helper] 错误：未设 --check-only 时必须至少提供 --out / --a4-html / --a4-pdf / --dingtalk-html / --dingtalk-png 之一",
+            file=sys.stderr,
+        )
         return 2
 
     try:
@@ -506,46 +538,77 @@ def cmd_check_and_render(args: argparse.Namespace) -> int:
         )
         return 0
 
-    tpl_path = Path(args.template) if args.template else render_mod.DEFAULT_TEMPLATE
-    if not tpl_path.is_file():
-        print(f"[suite_helper] 错误：找不到 HTML 模板 {tpl_path}", file=sys.stderr)
-        return 2
+    if args.out:
+        tpl_path = Path(args.template) if args.template else render_mod.DEFAULT_TEMPLATE
+        if not tpl_path.is_file():
+            print(f"[suite_helper] 错误：找不到 HTML 模板 {tpl_path}", file=sys.stderr)
+            return 2
 
-    template_text = tpl_path.read_text(encoding="utf-8")
-    try:
-        rendered_html = render_mod.render_html(template_text, merged, catalog=catalog)
-    except ValueError as exc:
-        print(f"[suite_helper] 渲染失败：{exc}", file=sys.stderr)
-        return 2
+        template_text = tpl_path.read_text(encoding="utf-8")
+        try:
+            rendered_html = render_mod.render_html(template_text, merged, catalog=catalog)
+        except ValueError as exc:
+            print(f"[suite_helper] 渲染失败：{exc}", file=sys.stderr)
+            return 2
 
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered_html, encoding="utf-8")
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered_html, encoding="utf-8")
 
-    # 回读落盘 HTML 并校验目录与报告数据双槽位 JSON 完整性
-    written_text = out_path.read_text(encoding="utf-8")
-    cat_match = render_mod.CATALOG_SLOT_PATTERN.search(written_text)
-    if not cat_match:
-        print(f"[suite_helper] 错误：落盘回读未找到测试集目录槽位：{out_path}", file=sys.stderr)
-        return 2
-    match = render_mod.SLOT_PATTERN.search(written_text)
-    if not match:
-        print(f"[suite_helper] 错误：落盘回读未找到报告数据槽位：{out_path}", file=sys.stderr)
-        return 2
-    try:
-        embedded_cat = json.loads(cat_match.group(2))
-        if not isinstance(embedded_cat, dict) or not isinstance(embedded_cat.get("cases"), list):
-            raise render_mod.ValidationError("内嵌目录缺少 cases 数组")
-        embedded = json.loads(match.group(2))
-        render_mod.validate_payload(embedded, f"{out_path}#embedded", catalog=catalog, allow_comparison=args.compare_envs)
-    except (json.JSONDecodeError, render_mod.ValidationError) as exc:
-        print(f"[suite_helper] 错误：落盘 HTML 内嵌 JSON 校验失败：{exc}", file=sys.stderr)
-        return 1
+        # 回读落盘 HTML 并校验目录与报告数据双槽位 JSON 完整性
+        written_text = out_path.read_text(encoding="utf-8")
+        cat_match = render_mod.CATALOG_SLOT_PATTERN.search(written_text)
+        if not cat_match:
+            print(f"[suite_helper] 错误：落盘回读未找到测试集目录槽位：{out_path}", file=sys.stderr)
+            return 2
+        match = render_mod.SLOT_PATTERN.search(written_text)
+        if not match:
+            print(f"[suite_helper] 错误：落盘回读未找到报告数据槽位：{out_path}", file=sys.stderr)
+            return 2
+        try:
+            embedded_cat = json.loads(cat_match.group(2))
+            if not isinstance(embedded_cat, dict) or not isinstance(embedded_cat.get("cases"), list):
+                raise render_mod.ValidationError("内嵌目录缺少 cases 数组")
+            embedded = json.loads(match.group(2))
+            render_mod.validate_payload(embedded, f"{out_path}#embedded", catalog=catalog, allow_comparison=args.compare_envs)
+        except (json.JSONDecodeError, render_mod.ValidationError) as exc:
+            print(f"[suite_helper] 错误：落盘 HTML 内嵌 JSON 校验失败：{exc}", file=sys.stderr)
+            return 1
 
-    print(
-        f"[suite_helper] 门禁校验与 HTML 渲染成功：{out_path} "
-        f"({out_path.stat().st_size} bytes, 用例={len(cases)}, 已执行={executed})"
-    )
+        print(
+            f"[suite_helper] 门禁校验与 HTML 渲染成功：{out_path} "
+            f"({out_path.stat().st_size} bytes, 用例={len(cases)}, 已执行={executed})"
+        )
+
+    if any((a4_html_out, a4_pdf_out, dingtalk_html_out, dingtalk_png_out)):
+        try:
+            ef = load_export_module(DEFAULT_ROOT)
+            if a4_html_out or a4_pdf_out:
+                a4_html = ef.render_suite_a4_html(merged, catalog)
+                if a4_html_out:
+                    p = Path(a4_html_out)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(a4_html, encoding="utf-8")
+                    print(f"[suite_helper] 已生成 A4 正式测试报告 HTML：{p} ({len(a4_html.encode('utf-8'))} bytes)")
+                if a4_pdf_out:
+                    p = ef.export_a4_pdf(a4_html, Path(a4_pdf_out))
+                    print(f"[suite_helper] 已生成 A4 正式测试报告 PDF：{p} ({p.stat().st_size} bytes)")
+
+            if dingtalk_html_out:
+                dt_preview = ef.render_suite_dingtalk_html(merged, catalog, standalone_preview=True)
+                p = Path(dingtalk_html_out)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(dt_preview, encoding="utf-8")
+                print(f"[suite_helper] 已生成钉钉简报 HTML：{p} ({len(dt_preview.encode('utf-8'))} bytes)")
+
+            if dingtalk_png_out:
+                dt_capture = ef.render_suite_dingtalk_html(merged, catalog, standalone_preview=False)
+                p, dims = ef.export_dingtalk_png(dt_capture, Path(dingtalk_png_out))
+                print(f"[suite_helper] 已生成钉钉简报 PNG：{p} ({dims[0]}x{dims[1]} px, {p.stat().st_size} bytes)")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[suite_helper] 双格式报告导出失败：{exc}", file=sys.stderr)
+            return 2
+
     return 0
 
 
@@ -564,13 +627,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--init-report-json", action="store_true", help="同时生成 artifacts/report-data.json 初始骨架")
     p_init.add_argument("--root", help="工作区根目录覆盖（用于隔离测试）")
 
-    p_render = sub.add_parser("check-and-render", help="三道门禁校验并渲染/合并生成标准化 HTML 报告")
+    p_render = sub.add_parser("check-and-render", help="三道门禁校验并渲染/合并生成标准化报告（交互 HTML / A4 PDF / 钉钉截图）")
     p_render.add_argument("--data", action="append", required=True, help="report-data JSON 路径（可重复传入合并）")
     p_render.add_argument("--suite", help="测试集 Markdown 真源路径覆盖（默认 tests/cases/KB-SUITE-001.md）")
-    p_render.add_argument("--out", help="输出 HTML 路径（未设 --check-only 时必填）")
+    p_render.add_argument("--out", help="输出交互式 HTML 报告路径")
+    p_render.add_argument("--a4-html", help="输出 A4 纸正式测试报告 HTML 路径")
+    p_render.add_argument("--a4-pdf", help="输出 A4 纸正式测试报告 PDF 路径")
+    p_render.add_argument("--dingtalk-html", help="输出钉钉执行结果简报卡片 HTML 路径")
+    p_render.add_argument("--dingtalk-png", help="输出钉钉执行结果简报 @2x 自动裁边 PNG 路径")
     p_render.add_argument("--template", help="HTML 模板路径覆盖")
     p_render.add_argument("--compare-envs", action="store_true", help="相同版本的实测报告按环境独立分栏")
-    p_render.add_argument("--check-only", action="store_true", help="仅执行门禁校验，不写出 HTML 文件")
+    p_render.add_argument("--check-only", action="store_true", help="仅执行门禁校验，不写出任何输出文件")
 
     return parser
 

@@ -73,9 +73,33 @@
 - 使用 `border-collapse: separate; border-spacing: 0`，固定表头（`thead`）与首列行头（`tbody th`）。
 - 当容器宽度 `< 640px` 时，通过 `@container (width < 640px)` 自动转为堆叠卡片视图：隐藏 `thead`，通过 `td[data-label]::before` 注入中文列标签，避免窄屏横向挤压或截断。
 
-### 3.3 打印与 PDF 导出规范
+### 3.3 双格式交付规范（A4 正式测试报告与钉钉执行简报截图）
 
-- `@media print` 必须隐藏顶栏操作按钮、筛选条与提示横幅，切回白底深字（`background: #ffffff; color: #111827`），取消卡片阴影并添加 `break-inside: avoid` 避免表格卡片断页错位。
+除 1420px 宽屏离线交互 HTML 外，两套报告渲染入口均已内置 [export_formats.py](../templates/report-base/export_formats.py)，支持在**通过同一套脱敏与凭据门禁后**一键导出以下两种标准交付物：
+
+| 交付格式 | 参数 | 排版规格 | 适用场景 |
+|---|---|---|---|
+| **A4 纸正式测试报告**（PDF / 打印版 HTML） | `--a4-pdf <out.pdf>` / `--a4-html <out.html>` | `210mm × 297mm` A4 纵向版心（182mm 净宽）、原生 `@page` 页眉/页脚/页码、正式受控文头与档案元数据表、**三栏评审签核栏**、跨页不断表头、强制浅色印刷、代码块自动展开 | 发版评审归档、测试部正式交付、打印签字、邮件附件 |
+| **钉钉执行结果简报截图**（2x 长图 PNG / 预览 HTML） | `--dingtalk-png <out.png>` / `--dingtalk-html <out.html>` | `720px` 逻辑宽 × `@2x` Retina（**1440px 物理像素宽**）、哨兵底色自动精确裁切底边空白；包含顶栏、主标题与结论胶囊、4 格核心 KPI、四态比例条、**异常/阻塞项置顶高亮**、紧凑结果表与北京时间页脚 | 钉钉群播报、手机/桌面聊天气泡免缩放一屏速览 |
+
+- 交互版 HTML 的 `@media print` 也已统一升级为 A4 纵向强制浅色印刷模式，禁用 `sticky` 表头重叠与窄屏卡片折叠，`kb-suite-001-report.html` 在打印时自动展开全部主内容页签与已执行用例明细。
+- 导出 PDF / PNG 依赖本机 Google Chrome / Chromium / Edge（可通过环境变量 `KB_REPORT_BROWSER` 显式指定路径）；无浏览器环境仍可正常输出 `--a4-html` 与 `--dingtalk-html`。
+
+```bash
+# 通用报告：一条命令同时输出交互 HTML + A4 正式报告 PDF + 钉钉 2x 长图 PNG
+python3 templates/report-base/render_report.py \
+  --data report.json \
+  --out report.html \
+  --a4-pdf report-a4.pdf \
+  --dingtalk-png report-dingtalk.png
+
+# KB-SUITE-001 回归报告：一条命令同时输出三份交付物（支持 --compare-envs）
+python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render \
+  --data "<RUN_DIR>/artifacts/report-data.json" \
+  --out "<RUN_DIR>/artifacts/report.html" \
+  --a4-pdf "<RUN_DIR>/artifacts/report-a4.pdf" \
+  --dingtalk-png "<RUN_DIR>/artifacts/report-dingtalk.png"
+```
 
 ---
 

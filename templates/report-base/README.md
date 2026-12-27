@@ -10,7 +10,8 @@
 |---|---|
 | [tokens.css](tokens.css) | 共享浅/深双色设计 Token 与基础组件样式（与 `kb-suite-001-report.html` 保持 1:1 同步） |
 | [report.html](report.html) | 离线单文件 HTML 骨架（含 KuaiBuddy 矢量字标、无闪烁双态主题切换、JSON 导出与打印适配） |
-| [render_report.py](render_report.py) | 纯 Python 3.9+ 标准库 CLI：校验 `kb-generic-report.v1` JSON、执行凭据与脱敏门禁并服务端转义渲染单文件 HTML |
+| [render_report.py](render_report.py) | 纯 Python 3.9+ 标准库 CLI：校验 `kb-generic-report.v1` JSON、执行凭据与脱敏门禁并服务端转义渲染单文件 HTML / 调度双格式导出 |
+| [export_formats.py](export_formats.py) | 共享双格式导出引擎：A4 纸正式测试报告（`--a4-html` / `--a4-pdf`）与钉钉执行简报 `@2x` 自动裁边截图（`--dingtalk-html` / `--dingtalk-png`） |
 | [sample.json](sample.json) | 虚构非敏感示例数据，展示全部 8 种正文积木块 |
 | [test_render_report.py](test_render_report.py) | 单元测试 + 样式 Token 一致性防漂移门禁 |
 
@@ -34,7 +35,13 @@ python3 templates/report-base/render_report.py \
   --out .runtime/scratch/xxx/incident.html \
   --allow-internal
 
-# 5. 运行渲染器单测与跨模板 Token 一致性检查
+# 5. 一键导出 A4 纸正式测试报告（PDF）与钉钉 2x 执行简报截图（PNG）
+python3 templates/report-base/render_report.py --sample \
+  --out .runtime/scratch/demo-report.html \
+  --a4-pdf .runtime/scratch/demo-a4.pdf \
+  --dingtalk-png .runtime/scratch/demo-dingtalk.png
+
+# 6. 运行渲染器单测与跨模板 Token 一致性检查
 python3 -m unittest discover -s templates/report-base -p 'test_*.py' -v
 ```
 

@@ -12,7 +12,7 @@
 | 查历史踩坑、静默工具、共用库归属 | [已确认经验](docs/knowledge.md) | 只读命中条目，核对适用版本与失效条件 |
 | 查发版三关（预检/冒烟/手工）与专项用例 | [用例总导航](tests/cases/README.md) | 复用四大支柱持久用例集，不按版本号新建碎片文件 |
 | 核心自动化回归、预览或合并报告 | [kb-suite-runner](.agents/skills/kb-suite-runner/SKILL.md) | 仅预览加 `--dry-run`；周期回归传 `--task-id KB-SUITE-001`（兼容历史 `TASK-005`） |
-| 输出任何 HTML 报告或预览 Artifact | [HTML 报告规范](docs/html-report-standard.md) | 强制走标准模板或[通用渲染器](templates/report-base/README.md)，严禁自创风格 |
+| 输出任何测试报告（HTML / A4 PDF / 钉钉截图） | [HTML 报告规范](docs/html-report-standard.md) | 统一走标准模板或[通用渲染器](templates/report-base/README.md)，支持 `--a4-pdf` 与 `--dingtalk-png`，严禁自创风格 |
 
 ## 安全与环境红线
 
