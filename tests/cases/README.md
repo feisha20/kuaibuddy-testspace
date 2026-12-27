@@ -12,7 +12,7 @@
 |---|---|---|
 | 发版前检查分支、Nacos、模型目录与依赖 | [KB-RELEASE-PREFLIGHT-001.md](KB-RELEASE-PREFLIGHT-001.md) | 只读预检（发版第 1 关） |
 | 跑 10 分钟发版核心快速冒烟 | [KB-RELEASE-SMOKE-001.md](KB-RELEASE-SMOKE-001.md) | `run_suite.py` 核心 6 Case + 中文 Skill |
-| 跑跨环境全量核心自动化回归并出 HTML 报告 | [KB-SUITE-001.md](KB-SUITE-001.md) | [run_suite.py](../../.agents/skills/kb-suite-runner/scripts/run_suite.py) + [TASK-005](../../tasks/TASK-005-核心能力跨环境回归.md) |
+| 跑跨环境全量核心自动化回归并出 HTML 报告 | [KB-SUITE-001.md](KB-SUITE-001.md) | [kb-suite-runner](../../.agents/skills/kb-suite-runner/SKILL.md)（`run_suite.py`） |
 | 人工在浏览器工作台验收交互与录禅道用例 | [KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) | 人工浏览器（含 v1.16 前端 UI 项） |
 | 深测 Prompt Cache / 长期记忆 / 路由计费 | [KB-CACHE-001.md](KB-CACHE-001.md) / [KB-MEMORY-001.md](KB-MEMORY-001.md) / [KB-POINTS-001.md](KB-POINTS-001.md) | 单模块深度回归 |
 | 测网关安全、鉴权对抗、IDOR、SSRF、沙箱并发 | [KB-SECURITY-001.md](KB-SECURITY-001.md) | 接口/脚本对抗（测试环境优先） |

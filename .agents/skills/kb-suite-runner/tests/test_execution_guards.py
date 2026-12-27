@@ -99,8 +99,6 @@ class ExecutionGuards(unittest.TestCase):
         stream.assert_not_called()
 
     def test_wrong_environment_task_and_edited_artifacts_rejected_before_login(self):
-        (self.root / "tasks").mkdir()
-        (self.root / "tasks/TASK-005-离线验证.md").touch()
         for scenario in ("env", "task", "report", "execution", "evidence", "startup"):
             with self.subTest(scenario=scenario):
                 directory = self.init("--task-id", "TASK-005")

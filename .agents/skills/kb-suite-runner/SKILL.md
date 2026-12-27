@@ -62,12 +62,12 @@ python3 -B .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --a
 
 ### 步骤 2：初始化独立 Run 目录
 
-统一使用本技能脚本初始化（严禁覆盖历史目录）。**周期回归或发版全量/局部回归推荐复用长期任务 [TASK-005](../../../tasks/TASK-005-核心能力跨环境回归.md)**：
+统一使用本技能脚本初始化（严禁覆盖历史目录）。**周期回归或发版全量/局部回归推荐传 `--task-id KB-SUITE-001`（续接历史目录可传 `TASK-005`）**：
 
 ```bash
-# 周期／发版回归（归档至 .runtime/tasks/TASK-005-核心能力跨环境回归/）
+# 周期／发版回归（归档至 .runtime/tasks/KB-SUITE-001-核心能力跨环境回归/）
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
-  --task-id TASK-005 \
+  --task-id KB-SUITE-001 \
   --summary "核心能力跨环境回归" \
   --run-summary "<本次环境与范围，如：预生产全量回归>" \
   --env <test|preprod|prod> \
@@ -92,7 +92,7 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 ```bash
 # 自动创建独立 Run。并行模式下 CASE-03/05/06/09 逐项串行，CASE-08 独占收尾。prod 须另获授权并加 --confirm-prod
 python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
-  --env preprod --all --parallel --task-id TASK-005 \
+  --env preprod --all --parallel --task-id KB-SUITE-001 \
   --nacos-yaml .runtime/scratch/service-agent-preprod.yaml
 ```
 
@@ -142,5 +142,5 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py check-and-render 
 
 ### 步骤 6：交付结果与安全红线
 
-- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html` 的工作区相对路径链接（禁止使用 `file://` URL）；回复中涉及执行时间或日志时间点统一使用北京时间（`+08:00`）。
+- 向用户汇报：`TASK_ID`、`RUN_ID`、目标环境、通过/失败/阻塞/未执行计数、数据清理实况、知识候选状态，以及 `result.md`、`report-data.json`、`report.html` 的可点击链接（落盘 Markdown 内一律用工作区相对路径；向用户回复时按宿主环境适配：支持 `file://` 的客户端用 `file://` 绝对路径并附 HTML Artifact 预览，DSH 等宿主用工作区相对路径）；回复中涉及执行时间或日志时间点统一使用北京时间（`+08:00`）。
 - 安全红线：不在对话、脚本、日志或报告中输出凭据/Token/未经脱敏的生产客户信息；不擅自启动浏览器进行 UI 操作；不自动提交或推送 Git。

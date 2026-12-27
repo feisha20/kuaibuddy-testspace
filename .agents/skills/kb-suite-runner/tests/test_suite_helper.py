@@ -156,18 +156,18 @@ class SuiteHelperTests(unittest.TestCase):
     def test_init_run_reuses_task_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "tasks").mkdir(parents=True)
-            (root / "tasks" / "TASK-999-示例任务.md").write_text("# TASK-999\n", encoding="utf-8")
-
-            r1 = run_cli("init-run", "--summary", "示例任务", "--task-id", "TASK-999", "--root", tmp)
+            r1 = run_cli("init-run", "--summary", "核心能力跨环境回归", "--task-id", "KB-SUITE-001", "--root", tmp)
             self.assertEqual(r1.returncode, 0, r1.stderr)
-            r2 = run_cli("init-run", "--summary", "示例任务", "--task-id", "TASK-999", "--root", tmp)
+            r2 = run_cli("init-run", "--summary", "核心能力跨环境回归", "--task-id", "KB-SUITE-001", "--root", tmp)
             self.assertEqual(r2.returncode, 0, r2.stderr)
 
             i1, i2 = json.loads(r1.stdout), json.loads(r2.stdout)
             self.assertEqual(Path(i1["runDir"]).parent, Path(i2["runDir"]).parent)
             self.assertNotEqual(i1["runId"], i2["runId"])
-            self.assertEqual(Path(i1["runDir"]).parent.name, "TASK-999-示例任务")
+            self.assertEqual(Path(i1["runDir"]).parent.name, "KB-SUITE-001-核心能力跨环境回归")
+
+            bad = run_cli("init-run", "--summary", "示例任务", "--task-id", "INVALID_ID", "--root", tmp)
+            self.assertNotEqual(bad.returncode, 0)
 
     def test_check_only_accepts_repo_sample(self) -> None:
         res = run_cli("check-and-render", "--check-only", "--data", str(SAMPLE_JSON))

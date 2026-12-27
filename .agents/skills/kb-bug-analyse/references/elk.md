@@ -7,7 +7,7 @@
    - 从终端摘要直接获取：卡住或失败的 `stage`（`MODEL_HTTP` / `TOOLS` / `VIDEO_*` / `RUN_ABORT`）、耗时 `elapsedMs`、宿主机 **`host`** 及执行线程 **`boundedElastic-xxxx`**。
 2. **第 2 步（同主机窄窗抓框架/中间件底层异常）**：将时间窗缩到故障点 **±5~10 秒**，锁定第 1 步拿到的 `host` 执行：
    `--host <host> --level WARN,ERROR --exclude "Runtime capabilities returned 404" "AGENTS.md not found" --tag warn`
-   - 依据 `service-agent` `logback-spring.xml`，`io.agentscope.*` 等非 `cn.kst` 包只输出 `WARN`/`ERROR` 且**不带 `runId`**，且 ES 中的 `logger` 会被 `%logger{36}` 缩写为 `i.a.*` / `c.k.k.*`（`elk_search.py --logger` 已自动展开缩写模式）。
+   - 依据 `service-agent` `logback-spring.xml`，`io.agentscope.*` 等非 `cn.kst` 包只输出 `WARN`/`ERROR` 且**不带 `runId`**（如 `JdkHttpTransport` 上游 429/5xx 响应体、`ModelUtils` 重试、`CompactionMiddleware` 压缩日志），且 ES 中的 `logger` 会被 `%logger{36}` 缩写为 `i.a.*` / `c.k.k.*`（`elk_search.py --logger` 已自动展开缩写模式）。
    - 用第 1 步的 `boundedElastic-xxxx` 线程号在同 `host` 窄窗结果中对齐，核对底层异常，只有时间接近时不能认定因果。
 
 > **ELK 排障两条必知规则**：

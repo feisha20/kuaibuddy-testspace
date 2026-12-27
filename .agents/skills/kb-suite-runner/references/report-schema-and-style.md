@@ -27,7 +27,7 @@
 | `suiteVersion` | 合并必填 | 64 位 SHA-256 | 执行器按测试集 Markdown 的 UTF-8 文本生成。与用于渲染的 `--suite` 版本一致。旧报告缺少摘要时只能单份校验，不补猜版本 |
 | `runId` | 必填 | 非空字符串 | UTC 时间戳 + 中文本次概要 + 6 位随机后缀 |
 | `env` | 必填 | `"test"` / `"preprod"` / `"prod"` | **必须使用小写**，与面板顶部环境徽章一致 |
-| `taskId` | 推荐 | `"TASK-xxx"` 或 `"无（单次请求）"` | 单次请求严禁虚构 `TASK_ID` |
+| `taskId` | 推荐 | `"KB-SUITE-001"` / `"TASK-005"` 或 `"无（单次请求）"` | 单次请求严禁虚构 `TASK_ID` |
 | `langfuseEnv` | 推荐 | `"test"` / `"prd"` | 测试填 `test`，预生产/生产填 `prd` |
 | `startedAt` / `finishedAt` | 推荐 | `"YYYY-MM-DD HH:MM:SS +08:00"` | 必须携带明确时区 |
 | `durationMs` | 推荐 | 整数（毫秒） | 本次耗时；多 Run 合并时自动累加 |

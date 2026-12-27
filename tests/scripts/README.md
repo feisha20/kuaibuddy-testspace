@@ -70,7 +70,7 @@ from pathlib import Path
 import re
 import secrets
 
-task_id = None  # 单次请求不分配编号；复用长期任务时填写如 "TASK-005"
+task_id = None  # 单次请求不分配编号；周期归档时填写如 "KB-SUITE-001"（兼容历史 "TASK-005"）
 task_summary = "测试环境附件回读验证"
 run_summary = "图片附件回读"
 for summary in (task_summary, run_summary):
@@ -79,9 +79,7 @@ for summary in (task_summary, run_summary):
 if task_id is None:
     task_dir = Path(".runtime/requests") / task_summary
 else:
-    assert re.fullmatch(r"TASK-[0-9]{3,}", task_id), "任务编号格式错误"
-    definitions = [path for path in Path("tasks").glob(f"{task_id}-*.md") if path.is_file()]
-    assert len(definitions) == 1, "任务定义不存在或同一编号对应多个文件，请先核对"
+    assert re.fullmatch(r"(?:TASK-[0-9]{3,}|KB-(?:[A-Z0-9]+-)+[0-9]{3,})", task_id), "归档标识格式错误"
     task_root = Path(".runtime/tasks")
     existing = sorted(
         path for path in task_root.glob(f"{task_id}*")

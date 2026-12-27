@@ -340,7 +340,7 @@ def build_report_payload(
 
 
 def _init_run_via_helper(args: argparse.Namespace) -> dict[str, Any]:
-    default_summary = "核心能力跨环境回归" if args.task_id == "TASK-005" else f"{args.env}环境KB-SUITE-001回归"
+    default_summary = "核心能力跨环境回归" if args.task_id in ("KB-SUITE-001", "TASK-005") else f"{args.env}环境KB-SUITE-001回归"
     cmd = [
         sys.executable,
         str(SUITE_HELPER),
@@ -545,7 +545,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     parser.add_argument("--suite", type=Path, help="离线预览其他版本目录，仅限 --dry-run")
     parser.add_argument("--run-dir", help="使用一次尚未启动的 init-run 目录；省略时自动创建独立 Run")
-    parser.add_argument("--task-id", help="关联长期任务编号（如 TASK-005）；缺省时按单次请求建 Run")
+    parser.add_argument("--task-id", help="周期回归归档标识（如 KB-SUITE-001，兼容历史 TASK-005）；缺省时按单次请求建 Run")
     parser.add_argument("--summary", help="任务/请求目录中文概要（如 核心能力跨环境回归）")
     parser.add_argument("--run-summary", help="本次执行 Run 中文概要")
     parser.add_argument("--nacos-yaml", help="本地采集的 Nacos service-agent.yaml 文件路径，用于自动填充 envConfig 与压缩阈值")

@@ -24,7 +24,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[4]
 
 SUMMARY_ALLOWED_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9-]{1,40}$")
 SUMMARY_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-TASK_ID_RE = re.compile(r"^TASK-[0-9]{3,}$")
+TASK_ID_RE = re.compile(r"^(?:TASK-[0-9]{3,}|KB-(?:[A-Z0-9]+-)+[0-9]{3,})$")
 
 VALID_ENVS = {"test", "preprod", "prod"}
 VALID_CLEANUP_STATUSES = {"passed", "failed", "partial", "not_needed", "unknown"}
@@ -178,15 +178,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         task_id_label = "无（单次请求）"
     else:
         if not TASK_ID_RE.fullmatch(task_id):
-            print(f"[suite_helper] 参数错误：--task-id 格式非法（应如 TASK-005）：{task_id!r}", file=sys.stderr)
-            return 2
-        tasks_dir = root / "tasks"
-        definitions = [p for p in tasks_dir.glob(f"{task_id}-*.md") if p.is_file()] if tasks_dir.is_dir() else []
-        if len(definitions) != 1:
-            print(
-                f"[suite_helper] 错误：任务定义不存在或同一编号对应多个文件（找到 {len(definitions)} 个）：{task_id}",
-                file=sys.stderr,
-            )
+            print(f"[suite_helper] 参数错误：--task-id 格式非法（应如 KB-SUITE-001 或 TASK-005）：{task_id!r}", file=sys.stderr)
             return 2
         task_root = root / ".runtime" / "tasks"
         if task_root.is_symlink():
@@ -567,7 +559,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init-run", help="按 AGENTS.md 规范创建独立 Run 目录与报告初始骨架")
     p_init.add_argument("--summary", required=True, help="任务/请求中文概要（1-40字，含中文，仅中英文数字连字符）")
     p_init.add_argument("--run-summary", help="本次 Run 中文概要（默认复用 --summary）")
-    p_init.add_argument("--task-id", help="复用长期任务编号（如 TASK-005）；未传则为单次请求")
+    p_init.add_argument("--task-id", help="周期回归归档标识（如 KB-SUITE-001，兼容历史 TASK-005）；未传则为单次请求")
     p_init.add_argument("--env", default="preprod", choices=sorted(VALID_ENVS), help="目标环境（默认 preprod）")
     p_init.add_argument("--init-report-json", action="store_true", help="同时生成 artifacts/report-data.json 初始骨架")
     p_init.add_argument("--root", help="工作区根目录覆盖（用于隔离测试）")

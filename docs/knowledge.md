@@ -20,7 +20,7 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 - 适用条件：所有通过 `/api/v1/agent/run` 发起的 Agent 执行会话
 - 结论或建议：后端 `RunLifecycle` 独立订阅执行，`RunObservation` 负责 SSE 旁路转发与事件缓存。客户端断开 SSE 连接或刷新页面不会停止 Run，也不会改变 Run 终态（`RUNNING` → `SUCCEEDED`/`FAILED`/`CANCELLED`）。恢复观察应调用 `/api/v1/agent/run/observe?threadId=...` 或 `/api/v1/agent/run/active`，中止执行需显式调用 `/api/v1/agent/run/cancel`。测试并发或重连场景时不能将“断开请求”等同于“取消执行”。
 - 依据：`service-agent` `AgentServiceImpl.java`、`RunLifecycle.java`、`RunObservation.java`、`AgentController.java`；`ui-kuai-buddy/CONTEXT.md`
-- 关联任务／用例：[TASK-005](../tasks/TASK-005-核心能力跨环境回归.md)、[KB-SUITE-001](../tests/cases/KB-SUITE-001.md)（`CASE-08`；原历史草案 `TASK-001`/`KB-DIALOG-001` 已退场）
+- 关联任务／用例：[KB-SUITE-001](../tests/cases/KB-SUITE-001.md)（`CASE-08`；原历史任务卡 `TASK-001`/`TASK-005` 与草案 `KB-DIALOG-001` 已收敛退场）
 - 确认人：Agent 代码核查（用户授权知识沉淀）
 - 最近核对日期：2026-11-18
 - 失效条件或复核提示：若后续调整 `RunObservation` 断连取消策略需重新核对
@@ -35,7 +35,7 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
   - `dev1.13` 启用受管模型目录（`kuaibuddy.model-management.enabled = true`）后：改由 `ManagedModelRoutingService` 与 `ManagedModelMiddleware` 接管分组路由（`专家 > 公司 > 平台默认`）、有序候选池与同连接去重；粘性按 `environment + CompanyUserKey + threadId + revision` 隔离，且仅 `Role.GROUP` 成功写 `pin`、`Role.PUBLIC_MAIN` 兜底成功不写 `pin`。详见 [模型分组路由与积分计费说明.md](模型分组路由与积分计费说明.md)。
   - 排查同一会话回复风格或能力突变时，应按单个 `runId` 核查 Langfuse 中的实际模型，不能假设整段会话始终使用同一模型。
 - 依据：`service-agent` `ModelSelector.java`、`AgentFactory.java`；`origin/dev1.13` 源码与 `2026-11-27` 测试环境实证整理（[模型分组路由与积分计费说明.md](模型分组路由与积分计费说明.md)）
-- 关联任务／用例：[TASK-001](../tasks/TASK-001-基础对话回归.md)
+- 关联任务／用例：[KB-SUITE-001](../tests/cases/KB-SUITE-001.md)、[KB-POINTS-001](../tests/cases/KB-POINTS-001.md)（原历史任务卡 `TASK-001` 已收敛退场）
 - 确认人：Agent 代码核查（用户授权知识沉淀）
 - 最近核对日期：2026-11-28
 - 失效条件或复核提示：模型路由策略或 `PIN_TTL` 配置变更时需复核
@@ -191,7 +191,7 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
   2. **`sessions.model_id` 初始归因边界**：`SessionServiceImpl.java#L155` 仅在新建会话时写入 `sessions.model_id`，同会话后续续聊不覆盖；而 `staff/sessions` 将该会话全部 `session_model_call_usage` 求和，因此发生冷却切模（见 [K-002](#k-002主模型采用会话粘性与异常冷却单向迁移机制)）或含追问/辅助子调用时，用量均归于初始 `modelId`。需单次调用级模型拆分时，须查 `session_model_call_usage.model_id` 或 Langfuse。
   3. **千锤双环境 `agentId` 隔离与消息角色**：沿用 [K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)，生产与预生产共用 MySQL `buddy_agent`，`staff/sessions` 不按 `agents.env` 自动过滤。`2026-12-02` 生产全量核查 `userId = -1` 会话确认：**生产千锤为 `agentId = 247`**、**预生产千锤为 `agentId = 641`**，统计生产千锤数据时须显式限定 `agentId = 247` 并排除 `641`。此外，`/staff/messages` 除 `user`/`assistant`/`tool` 外还返回 `reasoning` 与 `followup` 角色，统计对话轮次以 `role == "user"` 计数并与去重 `runId` 交叉核验。
 - 依据：`web-agent` commit `bca85be`（`SessionModelCallUsageMapper.xml`、`StaffSessionVO.java`、`StaffQueryServiceImpl.java`）、`service-agent` `SessionServiceImpl.java#L155`；`2026-12-02` 生产 `agentId=247`（`2026-11-26 ~ 2026-12-02`，193 会话 / 16,952 消息，零违反 `cached <= input`、四维守恒全通过、`user` 轮次与去重 `runId` 100% 一致）脱敏统计结论
-- 关联任务／用例：[TASK-004](../tasks/TASK-004-生产环境指定周期对话质量分析.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)、[K-002](#k-002主模型采用会话粘性与异常冷却单向迁移机制)、[K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)
+- 关联任务／用例：[kb-prod-review](../.agents/skills/kb-prod-review/SKILL.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)、[K-002](#k-002主模型采用会话粘性与异常冷却单向迁移机制)、[K-010](#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)
 - 确认人：用户确认沉淀（2026-12-02）
 - 最近核对日期：2026-12-02
 - 失效条件或复核提示：`staff/sessions` Token 聚合逻辑变更、生产/预生产分库隔离，或千锤专家新建/变更 `agentId` 时复核
@@ -316,6 +316,50 @@ awk '/^## / {show = /^## K-(005|010)：/} show' docs/knowledge.md
 - 确认人：用户确认沉淀（2026-12-25）
 - 最近核对日期：2026-12-25
 - 失效条件或复核提示：内部专家放开音视频分析工具、分片阈值变更或 `service-video` 补齐 `attachmentId` 日志 MDC 时复核
+
+## K-022：上下文压缩（`CompactionConfig`）仅计历史 `2.5 字符/token` 估算边界、高熵文本风险与四维可观测判据
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋预生产实测）
+- 适用模块与版本：`service-agent` `AgentFactory.java#L289-L316`（`CompactionConfig`）及所有启用自动上下文压缩的环境
+- 适用条件：配置或压测上下文压缩阈值（`compaction.trigger-tokens`）、排查长会话压缩触发时机或异常偏高时
+- 结论或建议：
+  1. **静态估算与统计范围**：框架采用 `mixed-text-2.5chars-media-2048-v1`（纯文本按 `2.5 字符 = 1 token`）本地估算，且 `trigger-tokens` **仅统计对话历史消息**，不含约 `33.5k` 估算 tokens 的固定开销（System Prompt + Tools Schema + 运行时上下文）。
+  2. **文本熵密度差异**：日常中文/JSON 业务对话真实/估算比约 `0.60～0.86`（估算偏保守，会提前压缩）；但高熵随机 ASCII、Base64 或长密文约 `1.44 字符/token`，真实 token 会反超估算 `1.5～1.7` 倍。压测压缩触发严禁使用随机 ASCII 乱码填充，且给较小窗口模型配置 `trigger-tokens` 时必须预留固定开销与高熵冗余空间。
+  3. **四维可观测判据**：核实是否触发压缩需结合：① SSE `context_build` 出现 `transforms: ["history_compaction"]`；② Langfuse 出现独立摘要调用（如 `Context Extraction Assistant`）；③ 历史消息替换为结构化摘要（含 `## SESSION INTENT` 等小节）；④ 后续 `total_in` 断崖回落且缓存重建。ELK 查框架压缩日志 `i.a.h.a.m.CompactionMiddleware` 时须按同主机窄时间窗检索，不携带 `runId`。
+- 依据：`service-agent` `AgentFactory.java#L289-L316`；`2026-11-06` 与 `2026-11-25` 预生产 `CASE-02` 22 轮实测对照
+- 关联任务／用例：[KB-SUITE-001.md](../tests/cases/KB-SUITE-001.md)（`CASE-02`）、[kb-bug-analyse](../.agents/skills/kb-bug-analyse/SKILL.md)
+- 确认人：用户确认沉淀（2026-12-27）
+- 最近核对日期：2026-12-27
+- 失效条件或复核提示：压缩估算算法改用真实 `prompt_tokens` 动态校准、变更 `countingMethod` 或调整摘要小节格式时复核
+
+## K-023：长上下文（`>=110k`）历史工具裁剪、`todo_write` 回写与跨轮 `/技能` 切换击穿缓存机制及追问 `0` 输入统计约束
+- 类型：排查经验／测试策略
+- 验证状态：已确认（源码核查＋生产／预生产实测）
+- 适用模块与版本：`service-agent`（`AgentFactory.java`、`PointsSettlementServiceImpl.java#L94-L103`）及 `agentscope-harness` 长多轮运行链路
+- 适用条件：分析长多轮会话（`>=110k` tokens）Prompt Cache 断崖下跌、首轮加载的 Skill Schema 丢失，或基于 `session_model_call_usage` 统计缓存命中率时
+- 结论或建议：
+  1. **历史原地修改击穿前缀与丢契约**：长多轮（`>=110k` tokens）触发 `ToolResultEviction` / 微剪枝（`...(N chars pruned)...`）或 `todo_write` 原地回写历史消息（改为 `"Todo update recorded at revision..."`）时，不仅可能裁掉首轮加载的 Skill 文档 Schema 诱发后续参数报错，还会改写已缓存前缀致命中率断崖跌至 `17%–73%`。
+  2. **跨轮 `/技能` 切换改写 `system`**：当 `SelectedSkills.prompt` 拼在 `sysPrompt` 中段时，第 1 轮选 `/技能`、第 2 轮不选会改写 `messages[0]` 并击穿后续全部缓存。
+  3. **追问推荐固定记 `input_tokens = 0`**：`PointsSettlementServiceImpl.onToolUsageEnd`（`#L94-L103`）结算追问推荐（`FOLLOWUP`）时固定传 `(0, 0, outputTokens, totalTokens, ctx)` 写入 `session_model_call_usage`。SQL 统计缓存命中率**必须使用加权口径 `SUM(input_cached_tokens) / NULLIF(SUM(input_tokens), 0)`**，严禁按行算术平均。
+- 依据：`service-agent` `AgentFactory.java`、`PointsSettlementServiceImpl.java#L94-L103`；`2026-11-25` 与 `2026-11-30` 生产／预生产 Langfuse 逐帧及 `buddy_agent` 明细对账实证
+- 关联任务／用例：[KB-CACHE-001.md](../tests/cases/KB-CACHE-001.md)、[kb-db-query](../.agents/skills/kb-db-query/SKILL.md)、[K-014](#k-014生产千锤-agentagentid247缓存命中率与工具返回体量对话轮次实证规律)
+- 确认人：用户确认沉淀（2026-12-27）
+- 最近核对日期：2026-12-27
+- 失效条件或复核提示：`agentscope-harness` 修复非幂等微剪枝与原地回写、`SelectedSkills` 移出 `messages[0]` 或 `onToolUsageEnd` 开始记录真实追问输入 Token 时复核
+
+## K-024：沙箱产物入库工具契约边界（`save_to_library` 本地相对路径 vs `save_image_to_library` 仅 `http(s)` URL）
+- 类型：排查经验／测试策略
+- 验证状态：已确认（预生产实测）
+- 适用模块与版本：`service-agent` 文件库入库工具（`save_to_library`、`save_image_to_library`）
+- 适用条件：在沙箱中生成本地图片或文档后需交付至用户文件库返回在线 `accessUrl` 时
+- 结论或建议：
+  1. 沙箱本地生成的文件（含 `.png` 图片与报告文档）入库时，必须调用 `save_to_library` 并传入工作区相对路径。
+  2. `save_image_to_library` 仅接受 `http/https` 协议的远程图片地址，传入沙箱本地路径会报协议不合法；此外 AI 生图工具成功生成后已自动结算并入库（见 [K-009](#k-009ai-生图工具自动入库免二次保存单张-k1-计费参考及文件库删后-cos-404-机制)），无需再调 `save_image_to_library`。
+- 依据：`2026-11-25` 预生产 `CASE-04`（`runId=dbf23845a9b94160b8b27550463c7d6b`）Langfuse 工具入参与文件库 HTTP 200 / MD5 核验
+- 关联任务／用例：[KB-SUITE-001.md](../tests/cases/KB-SUITE-001.md)（`CASE-04` / `CASE-10`）、[K-009](#k-009ai-生图工具自动入库免二次保存单张-k1-计费参考及文件库删后-cos-404-机制)
+- 确认人：用户确认沉淀（2026-12-27）
+- 最近核对日期：2026-12-27
+- 失效条件或复核提示：`save_image_to_library` 扩展支持沙箱本地路径或工具合并时复核
 
 ## 知识条目模板（不是已确认知识）
 

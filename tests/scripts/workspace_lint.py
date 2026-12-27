@@ -224,7 +224,7 @@ def _standard_candidates(path: Path):
             header = re.fullmatch(r"##\s+候选[：:]\s*(.+)", line)
             title, number, statuses = header[1] if header else "", lineno, []
         elif title:
-            field = re.match(r"^(?:[-*]\s*)?状态[：:]\s*([^；;\s]*)", line)
+            field = re.match(r"^(?:[-*]\s*)?状态[：:]\s*([^；;，,。.\s（(]*)", line)
             if field:
                 statuses.append(field[1])
     if title:
@@ -258,7 +258,7 @@ def _legacy_candidates(path: Path):
         elif not in_section:
             continue
         if not text or CANDIDATE_FILE in text or re.match(
-            r"^(?:无候选|暂无候选|无新增|无新候选|无新沉淀|无额外候选|无强制新增|暂无待沉淀|暂无经复核的新增长期知识|无须另行新增|无需另行新增|无[（(；;。，,、]|暂无[（(；;。，,、]|(?:无|暂无|略)[。；;]?$)",
+            r"^(?:无候选|暂无候选|无新增|无新候选|无新沉淀|无额外候选|无强制新增|暂无待沉淀|暂无经复核的新增长期知识|无须另行新增|无需另行新增|无[（(；;。，,、]|暂无[（(；;。，,、]|(?:无|暂无|略)[。；;]?$|对照.*现有资产[：:]$|以上候选.*写入|本次(?:为单次|跨网关对比|修正已有探索候选)[^。\n]*(?:无新增|暂无|暂无需|留存于当前\s*Run|不将一次观察))",
             text,
         ):
             continue

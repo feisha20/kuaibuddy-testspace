@@ -83,6 +83,8 @@ class WorkspaceLintTest(unittest.TestCase):
                 "## 候选：乙\n- 状态：已采纳\n- 后续动作：待确认\n"
                 "## 候选：丙\n- 状态: 待确认; 记录日期与时区：2026-12-13 +08:00\n"
                 "## 候选：丁\n- 状态：不采纳\n"
+                "## 候选：戊\n- 状态：已采纳（写入 K-008）\n"
+                "## 候选：己\n- 状态：待确认。\n"
                 "```markdown\n## 候选：示例\n- 状态：待确认\n```\n",
                 encoding="utf-8",
             )
@@ -91,9 +93,9 @@ class WorkspaceLintTest(unittest.TestCase):
             with redirect_stdout(buf):
                 self.assertEqual(wl.main(["candidates", "--root", tmp, "--json"]), 0)
             summary = json.loads(buf.getvalue())["candidates"]
-            self.assertEqual(summary["pendingCount"], 2)
-            self.assertEqual(summary["statusCounts"], {"待验证": 1, "待确认": 1, "已采纳": 1, "不采纳": 1})
-            self.assertEqual([(i["preview"], i["line"]) for i in summary["items"]], [("甲", 1), ("丙", 7)])
+            self.assertEqual(summary["pendingCount"], 3)
+            self.assertEqual(summary["statusCounts"], {"待验证": 1, "待确认": 2, "已采纳": 2, "不采纳": 1})
+            self.assertEqual([(i["preview"], i["line"]) for i in summary["items"]], [("甲", 1), ("丙", 7), ("己", 13)])
             self.assertEqual(summary["items"][0]["sourcePath"], str(candidate.relative_to(root)))
             self.assertEqual(candidate.stat().st_mtime_ns, before)
 
@@ -129,7 +131,8 @@ class WorkspaceLintTest(unittest.TestCase):
                 "## 其他\n- 知识候选：丙\n- 无关正文\n"
                 "## 3. 限制、合规与知识候选\n- **留存测试数据**：保留附件\n- **禅道与 Git**：已关闭\n- **知识候选**：无（单次验证）。\n"
                 "## 4. 证据缺口与知识候选\n- **证据缺口**：未查网关\n- **知识候选**：k3.2-flash 32K 触顶待确认。\n"
-                "## 知识积累候选\n无；仅本次观察。\n",
+                "## 知识积累候选\n无；仅本次观察。\n"
+                "- 知识候选：本次为单次排查，无新增待沉淀规则（某现象待确认后再提议）。\n",
                 encoding="utf-8",
             )
             summary = wl.collect_candidates(root)

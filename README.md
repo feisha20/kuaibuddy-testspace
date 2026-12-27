@@ -27,7 +27,7 @@ git check-ignore -v .runtime/example.log
 | 登录或发起对话 | 从[环境表](docs/project.md#测试环境与权限)选本机配置，按[对话 CLI](.agents/skills/kb-test-execution/references/kuai-buddy-cli.md)填写并显式指定 `KB_ENV_FILE` |
 | Langfuse、ELK | 参考[配置示例](.agents/skills/kb-bug-analyse/config.example.env)填写根目录 `.env.observability`，核对[观测组](docs/project.md#观测服务与环境) |
 | 只读查库、查源码 | 按需连接 DBX、PWTest MCP，核实目标库或代码项目权限 |
-| 生产周期分析 | [TASK-004](tasks/TASK-004-生产环境指定周期对话质量分析.md) 依赖本机全局 `kuaibuddy-staff`，另需生产只读授权 |
+| 生产周期分析 | [kb-prod-review](.agents/skills/kb-prod-review/SKILL.md) 依赖本机全局 `kuaibuddy-staff`，另需生产只读授权 |
 
 ### 禅道配置
 
@@ -46,9 +46,9 @@ git check-ignore -v .runtime/example.log
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
   --summary 测试环境附件回读验证 --run-summary 图片附件回读 --env test
 
-# 核心回归，复用 TASK-005，保存到 .runtime/tasks/
+# 核心周期回归，按用例集编号归档到 .runtime/tasks/（兼容历史 --task-id TASK-005）
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
-  --task-id TASK-005 --summary 核心能力跨环境回归 --run-summary 预生产全量回归 --env preprod --init-report-json
+  --task-id KB-SUITE-001 --summary 核心能力跨环境回归 --run-summary 预生产全量回归 --env preprod --init-report-json
 ```
 
 脚手架预填时间和 Git 状态。按[回归技能](.agents/skills/kb-suite-runner/SKILL.md)使用新目录或由执行器自动创建。普通测试另有[手工建目录示例](tests/scripts/README.md#手工创建普通-run)。执行后核对 `result.md` 中的覆盖范围、证据和清理情况。
@@ -56,5 +56,6 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
 ## 查找与共享资产
 
 - 查依据用[项目说明](docs/project.md)和[已确认经验](docs/knowledge.md)。可复用发现按[知识流程](docs/knowledge-workflow.md)确认后入库。
-- 查执行方法用[项目技能](.agents/skills/)、[任务定义](tasks/)、[用例导航](tests/cases/README.md)、[HTML 报告规范](docs/html-report-standard.md)、[通用报告模板](templates/report-base/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。[原设计方案](Agent测试工作区规划设计方案.md)仅作背景。
+- 查执行方法用[项目技能](.agents/skills/)、[用例导航](tests/cases/README.md)、[HTML 报告规范](docs/html-report-standard.md)、[通用报告模板](templates/report-base/README.md)、[脚本索引](tests/scripts/README.md)及[非敏感数据](tests/data/)。[原设计方案](Agent测试工作区规划设计方案.md)仅作背景。
 - 用 `git status --short` 和 `git diff` 人工核对长期资产。忽略规则不会取消已跟踪文件。关键证据另存受控位置，至少保留到相关结论复核、缺陷处理或交付完成。Git 不同步个人执行记录。
+- 项目技能只同步通用文件，不复制个人配置、凭据与防重账本。
