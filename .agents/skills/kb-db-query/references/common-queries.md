@@ -1,6 +1,6 @@
 # KuaiBuddy 常用只读排查 SQL 速查表
 
-> 适用目标：`dbx` MCP（连接示例：`kuaibuddy-生产`、`kuaibuddy-tkf`；默认业务库：`buddy_agent`）。
+> 适用目标：`dbx` MCP（连接示例：`kuaibuddy-生产`、`kuaibuddy-tkf`、`kuaibuddy-168168`；默认业务库：`buddy_agent`）。
 > 安全边界：严禁查询并回传明文凭据（如 `managed_model.conn_api_key`）、未脱敏手机号/密钥或未经授权的全表裸扫描；涉及 `production` / `preprod` 共用 `buddy_agent` 库时，必须先确认环境过滤条件或 `run_id` / `session_id` / `agent` 环境归属，再出聚合结论。
 
 ## 执行前四条铁律

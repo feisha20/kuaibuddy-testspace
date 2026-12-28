@@ -13,11 +13,12 @@
 | 查发版三关（预检/冒烟/手工）与专项用例 | [用例总导航](tests/cases/README.md) | 复用四大支柱持久用例集，不按版本号新建碎片文件 |
 | 核心自动化回归、预览或合并报告 | [kb-suite-runner](.agents/skills/kb-suite-runner/SKILL.md) | 仅预览加 `--dry-run`；周期回归传 `--task-id KB-SUITE-001`（兼容历史 `TASK-005`） |
 | 输出任何测试报告（HTML / A4 PDF / 钉钉截图） | [HTML 报告规范](docs/测试报告规范.md) | 统一走标准模板或[通用渲染器](templates/report-base/README.md)，支持 `--a4-pdf` 与 `--dingtalk-png`，严禁自创风格 |
+| 推送测试报告到钉钉群或单聊 | [kb-dingtalk-report](.agents/skills/kb-dingtalk-report/SKILL.md) | 依赖本机 `dws` 登录态与明确授权，默认仅推 `report-dingtalk.png` 截图，先消歧预演再幂等发送 |
 
 ## 安全与环境红线
 
-- **授权边界**：连接前确认目标环境（`test` / `preprod` / `prod` / `dkf`）。**生产环境操作、外部系统写入（含禅道回写）、发起扣费/写副作用测试、启动浏览器 UI 测试**，均须获得用户本次明确授权。
-- **共用隔离**：生产与预生产共用 MySQL `buddy_agent` 及 Langfuse/ELK `prd` 组（且预生产域名含 `test`），单环境统计或排障必须结合 `runId`、`threadId` 或环境字段交叉核实归属。
+- **授权边界**：连接前确认目标环境（`test` / `preprod` / `prod` / `bloc` / `dkf`）。**生产环境操作、外部系统写入（含禅道回写）、发起扣费/写副作用测试、启动浏览器 UI 测试**，均须获得用户本次明确授权。
+- **共用隔离**：生产与预生产共用 MySQL `buddy_agent` 及 Langfuse/ELK `prd` 组（且预生产域名含 `test`），单环境统计或排障必须结合 `runId`、`threadId` 或环境字段交叉核实归属。私有化部署（`bloc`）使用独立库 `kuaibuddy-168168`（`buddy_agent`）与 ELK `bloc` 组，服务端强制关闭 Langfuse 链路追踪（`no-op tracer`），排障以 DBX + ELK 为主。
 - **凭据脱敏**：仅使用本工作区配置，严禁在命令、对话、日志或报告中输出密码、Token、密钥或未脱敏客户信息。前置条件不足时标明阻塞，继续可独立完成的工作。
 
 ## 任务与执行

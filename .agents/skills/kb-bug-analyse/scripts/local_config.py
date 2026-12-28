@@ -13,7 +13,7 @@ class ServiceConfig(dict):
         self.fields = fields
 
     def __missing__(self, env):
-        if env not in ("prd", "test", "dev"):
+        if env not in ("prd", "test", "dev", "bloc"):
             raise KeyError(env)
         return {key: os.environ.get(f"{self.prefix}_{env.upper()}_{key.upper()}", "")
                 for key in self.fields}

@@ -686,7 +686,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Fetch Langfuse trace data (v4 events_only：唯一读端点 /api/public/v2/observations)"
     )
-    parser.add_argument("--env", choices=["prd", "test", "dev"], required=True, help="Environment: prd, test or dev")
+    parser.add_argument("--env", choices=["prd", "test", "dev", "bloc"], required=True, help="Environment: prd, test, dev or bloc")
     parser.add_argument("--run-id", help="run_id（走 metadata.run_id 过滤，实测 v2 端点生效）")
     parser.add_argument("--session-id", help="threadId/sessionId（配合 --time-from/--time-to）")
     parser.add_argument("--time-from", help="时间窗起点（ISO 带 Z）")

@@ -90,7 +90,7 @@ def main(*, config_loader=None):
     target.add_argument("--session-id", help="threadId/sessionId（配合时间窗）")
     parser.add_argument("--time-from", help="时间窗起点（ISO 带 Z，sessionId 默认为 7 天前）")
     parser.add_argument("--time-to", help="时间窗终点（ISO 带 Z）")
-    parser.add_argument("--env", choices=["prd", "test", "dev"], required=True,
+    parser.add_argument("--env", choices=["prd", "test", "dev", "bloc"], required=True,
                         help="只查询明确指定的观测组")
     opts = parser.parse_args()
     if not (opts.run_id or opts.session_id):
@@ -100,6 +100,8 @@ def main(*, config_loader=None):
         config_loader()
     cfg = LANGFUSE_CONFIG[env]
     if not all(cfg.get(k) for k in ("url", "public_key", "secret_key")):
+        if env == "bloc":
+            parser.error("私有化部署模式服务端默认强制关闭 Langfuse（no-op tracer），未配置 KB_LANGFUSE_BLOC_*；请优先使用 DBX（kuaibuddy-168168）与 ELK（elk_search.py --env bloc）排查。")
         parser.error(f"缺少观测组 {env} 的 Langfuse 配置，请检查本机环境变量。")
 
     time_from = normalize_ts(opts.time_from) if opts.time_from else None

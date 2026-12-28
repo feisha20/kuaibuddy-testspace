@@ -52,10 +52,10 @@ test('对话失败时仍记录起止时间且不标记正常完成', async () =>
   } finally { global.fetch = original; }
 });
 
-test('三套环境分别从指定文件读取，站点使用 URL 的 origin', (t) => {
+test('四套环境分别从指定文件读取，站点使用 URL 的 origin', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-config-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const env of ['test', 'preprod', 'prod']) {
+  for (const env of ['test', 'preprod', 'prod', 'bloc']) {
     const file = path.join(dir, `.env.${env}`);
     const origin = `https://${env}.example.invalid`;
     fs.writeFileSync(file, [
@@ -69,6 +69,10 @@ test('三套环境分别从指定文件读取，站点使用 URL 的 origin', (t
     assert.equal(config.baseUrl, origin);
     assert.equal(config.companyId, `company-${env}`);
     assert.equal(config.username, `user-${env}`);
+    assert.equal(config.envLabel, env);
+    if (env === 'bloc') {
+      assert.equal(isProdTarget(config), false);
+    }
   }
 });
 

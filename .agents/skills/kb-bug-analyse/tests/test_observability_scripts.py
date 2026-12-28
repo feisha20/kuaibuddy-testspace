@@ -63,6 +63,27 @@ class ConfigIsolationTests(unittest.TestCase):
             self.assertEqual(langfuse_fetch.LANGFUSE_CONFIG["prd"]["url"], "")
             self.assertEqual(elk_search.ES_CONFIG["test"]["url"], "")
 
+    def test_bloc_group_supported_and_probe_explains_disabled_langfuse(self):
+        with mock.patch.object(local_config.os, "environ", {"KB_ELK_BLOC_URL": "https://elk-bloc.invalid"}):
+            self.assertEqual(elk_search.ES_CONFIG["bloc"]["url"], "https://elk-bloc.invalid")
+            self.assertEqual(langfuse_fetch.LANGFUSE_CONFIG["bloc"]["url"], "")
+        self.assertEqual(
+            elk_search.build_parser().parse_args(["--env", "bloc", "--output-dir", "unused"]).env,
+            "bloc",
+        )
+        self.assertEqual(
+            langfuse_fetch.build_parser().parse_args(["--env", "bloc", "--run-id", "r1", "--format", "summary"]).env,
+            "bloc",
+        )
+        err_buf = io.StringIO()
+        with mock.patch.object(local_config.os, "environ", {}), \
+                mock.patch.object(sys, "argv", ["runid_probe.py", "--env", "bloc", "--run-id", "r1"]), \
+                contextlib.redirect_stderr(err_buf), \
+                self.assertRaises(SystemExit) as ctx:
+            runid_probe.main()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("no-op tracer", err_buf.getvalue())
+
 
 class LangfuseFetchTests(unittest.TestCase):
     def test_run_filter_and_expanded_trace_counts_are_distinct(self):

@@ -6,7 +6,7 @@
 
 1. 准备 Git 和 Python 3。禅道脚本需要 Python 3.9+，对话 CLI 需要 Node.js 18+。创建运行目录只用 Python 标准库。
 2. 按本次任务配置下方所需账号或工具。首次连接时核实环境、权限和数据范围。配置文件存在不代表已登录。
-3. 可先做离线体检与静态自检，无需业务账号（根目录 [.env.example](.env.example) 已汇总禅道、三环境对话与观测配置模板）。
+3. 可先做离线体检与静态自检，无需业务账号（根目录 [.env.example](.env.example) 已汇总禅道、多环境对话（`test`/`preprod`/`prod`/`bloc`）与观测配置模板）。
 
 ```bash
 python3 tests/scripts/kb_doctor.py --offline
@@ -28,6 +28,7 @@ git check-ignore -v .runtime/example.log
 | Langfuse、ELK | 参考[配置总模板](.env.example)填写根目录 `.env.observability`，核对[观测组](docs/项目说明.md#观测服务与环境) |
 | 只读查库、查源码 | 按需连接 DBX、PWTest MCP，核实目标库或代码项目权限 |
 | 生产周期分析 | [kb-prod-review](.agents/skills/kb-prod-review/SKILL.md) 依赖本机全局 `kuaibuddy-staff`，另需生产只读授权 |
+| 推送报告到钉钉 | [kb-dingtalk-report](.agents/skills/kb-dingtalk-report/SKILL.md) 依赖本机钉钉 CLI（`dws`）登录态与目标群明确授权 |
 
 ### 禅道配置
 

@@ -26,7 +26,7 @@ SUMMARY_ALLOWED_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9-]{1,40}$")
 SUMMARY_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 TASK_ID_RE = re.compile(r"^(?:TASK-[0-9]{3,}|KB-(?:[A-Z0-9]+-)+[0-9]{3,})$")
 
-VALID_ENVS = {"test", "preprod", "prod"}
+VALID_ENVS = {"test", "preprod", "prod", "bloc"}
 VALID_CLEANUP_STATUSES = {"passed", "failed", "partial", "not_needed", "unknown"}
 
 BANNED_EXTERNAL_TOKENS = (
@@ -213,7 +213,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
 
     git_commit, worktree_dirty = collect_git_info(root)
     started_at = format_local_timestamp()
-    langfuse_env = "test" if args.env == "test" else "prd"
+    langfuse_env = {"test": "test", "bloc": "bloc"}.get(args.env, "prd")
     if worktree_dirty is True:
         dirty_label = "有未提交改动（dirty）"
     elif worktree_dirty is False:

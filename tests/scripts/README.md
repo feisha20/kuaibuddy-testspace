@@ -9,7 +9,7 @@
 ## 已登记脚本
 
 ### [kb_doctor.py](kb_doctor.py)
-- **用途**：只读环境体检与发版预检工具（纯 Python 3.9+ 标准库，严禁输出任何密码、Token 或密钥明文）。离线模式检查 Python/Node 版本、双格式报告导出依赖（本机 Chrome/Chromium 与 Pillow，非阻断）、`.env*` 字段完整性、防误配拦截（非生产文件指向生产域名直接报错）与隔离令牌缓存状态；传 `--env <test|preprod|prod>` 在线模式额外探活维护窗口、积分余额门槛、长期记忆基线、Langfuse/ELK 连通性及可选外部测试 MCP（`--check-mcp`）。生产在线探活须显式传 `--confirm-prod`。
+- **用途**：只读环境体检与发版预检工具（纯 Python 3.9+ 标准库，严禁输出任何密码、Token 或密钥明文）。离线模式检查 Python/Node 版本、双格式报告导出依赖（本机 Chrome/Chromium 与 Pillow，非阻断）、`.env*` 字段完整性、防误配拦截（非生产文件指向生产域名直接报错）与隔离令牌缓存状态；传 `--env <test|preprod|prod|bloc>` 在线模式额外探活维护窗口、积分余额门槛、长期记忆基线、Langfuse/ELK 连通性及可选外部测试 MCP（`--check-mcp`）。生产在线探活须显式传 `--confirm-prod`。
 - **常用命令**：
   ```bash
   python3 tests/scripts/kb_doctor.py --offline
@@ -43,7 +43,7 @@
 > 业务回归执行与报告脚本已集中托管在共享技能中：
 
 ### [run_suite.py](../../.agents/skills/kb-suite-runner/scripts/run_suite.py)
-- **用途**：`KB-SUITE-001` 模块化跨环境参数化执行入口（支持 `--env test|preprod|prod`、`--cases` / `--all`、`--parallel` 自动后置串行隔离 `CASE-08`、`--nacos-yaml` 配置提取、`--export-a4` / `--export-dingtalk` / `--export-deliverables` 双格式导出、`--dry-run` 无网络预览，以及生产 `--confirm-prod` 二次确认）。
+- **用途**：`KB-SUITE-001` 模块化跨环境参数化执行入口（支持 `--env test|preprod|prod|bloc`、`--cases` / `--all`、`--parallel` 自动后置串行隔离 `CASE-08`、`--nacos-yaml` 配置提取、`--export-a4` / `--export-dingtalk` / `--export-deliverables` 双格式导出、`--dry-run` 无网络预览，以及生产 `--confirm-prod` 二次确认）。
 
 ### [render_suite_report.py](../../.agents/skills/kb-suite-runner/scripts/render_suite_report.py)
 - **关联用例**：[KB-SUITE-001.md](../cases/KB-SUITE-001.md)（自动以该 Markdown 为单一事实源解析能力域、标准化能力标签与全部回归用例目录）

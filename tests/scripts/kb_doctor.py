@@ -2,7 +2,7 @@
 """KuaiBuddy 工作区只读环境体检与发版预检脚本（纯 Python 3.9+ 标准库）。
 
 严禁输出任何密码、Token、密钥或未脱敏客户信息。
-默认仅做本机离线体检；传入 --env <test|preprod|prod> 且不带 --offline 时执行在线只读探活
+默认仅做本机离线体检；传入 --env <test|preprod|prod|bloc> 且不带 --offline 时执行在线只读探活
 （生产环境 --env prod 在线探活须额外显式传入 --confirm-prod）。
 """
 
@@ -29,7 +29,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 KB_E2E_REL = Path(".agents/skills/kb-test-execution/scripts/kb_e2e.js")
 PROD_HOSTNAMES = {"kuaibuddy.kuaishang.cn"}
 DEFAULT_MCP_URL = "https://api.sondahub.com/mcp"
-VALID_ENVS = ("test", "preprod", "prod")
+VALID_ENVS = ("test", "preprod", "prod", "bloc")
 CST = timezone(timedelta(hours=8))
 
 
@@ -192,8 +192,8 @@ def _check_kb_env_file(root: Path, env_name: str, *, required: bool) -> dict[str
     origin, host = _origin_of(raw_url)
     if not origin or not host:
         return _item(f".env.{env_name}", "fail", "url 格式非法（须为不含账号密码的 HTTP/HTTPS 地址）", category="config")
-    # 防误配护栏：test/preprod 文件绝不能指向生产域名
-    if env_name in ("test", "preprod") and host in PROD_HOSTNAMES:
+    # 防误配护栏：test/preprod/bloc 文件绝不能指向 SaaS 生产域名
+    if env_name in ("test", "preprod", "bloc") and host in PROD_HOSTNAMES:
         return _item(
             f".env.{env_name}",
             "fail",
@@ -205,7 +205,14 @@ def _check_kb_env_file(root: Path, env_name: str, *, required: bool) -> dict[str
 
 def _check_observability_config(root: Path, target_env: str | None) -> list[dict[str, str]]:
     obs_path = root / ".env.observability"
-    groups = ["TEST"] if target_env == "test" else (["PRD"] if target_env in ("preprod", "prod") else ["TEST", "PRD"])
+    if target_env == "test":
+        groups = ["TEST"]
+    elif target_env in ("preprod", "prod"):
+        groups = ["PRD"]
+    elif target_env == "bloc":
+        groups = ["BLOC"]
+    else:
+        groups = ["TEST", "PRD", "BLOC"]
     if not obs_path.is_file():
         return [
             _item(
@@ -222,6 +229,22 @@ def _check_observability_config(root: Path, target_env: str | None) -> list[dict
         elk_keys = [f"KB_ELK_{grp}_{k}" for k in ("URL", "USER", "PASSWORD", "INDEX")]
         lf_missing = [k for k in lf_keys if not kv.get(k, "").strip()]
         elk_missing = [k for k in elk_keys if not kv.get(k, "").strip()]
+        if grp == "BLOC":
+            has_any_bloc = (len(lf_missing) < len(lf_keys)) or (len(elk_missing) < len(elk_keys))
+            if target_env is None and not (root / ".env.bloc").is_file() and not has_any_bloc:
+                results.append(_item("observability[BLOC]", "info", "按需配置（私有化部署）", category="config"))
+                continue
+            if not elk_missing and len(lf_missing) == len(lf_keys):
+                elk_origin, _ = _origin_of(kv[elk_keys[0]])
+                results.append(
+                    _item(
+                        "observability[BLOC]",
+                        "ok",
+                        f"ELK({elk_origin or 'invalid'}) 字段齐全（私有化部署默认关闭 Langfuse，已跳过）",
+                        category="config",
+                    )
+                )
+                continue
         if not lf_missing and not elk_missing:
             lf_origin, _ = _origin_of(kv[lf_keys[0]])
             elk_origin, _ = _origin_of(kv[elk_keys[0]])
@@ -400,7 +423,7 @@ def _check_online(
     # 4) 观测服务连通性（Langfuse / ELK）
     obs_path = root / ".env.observability"
     if obs_path.is_file():
-        grp = "TEST" if env_name == "test" else "PRD"
+        grp = {"test": "TEST", "bloc": "BLOC"}.get(env_name, "PRD")
         kv = _parse_kv_file(obs_path)
         lf_url = kv.get(f"KB_LANGFUSE_{grp}_URL", "").rstrip("/")
         lf_pub = kv.get(f"KB_LANGFUSE_{grp}_PUBLIC_KEY", "")
@@ -411,6 +434,15 @@ def _check_online(
                 items.append(_item(f"langfuse[{grp}]", "ok" if status == 200 else "warn", f"HTTP {status}", category="online"))
             except Exception as exc:  # noqa: BLE001
                 items.append(_item(f"langfuse[{grp}]", "warn", f"连通失败（{type(exc).__name__}）", category="online"))
+        elif grp == "BLOC":
+            items.append(
+                _item(
+                    "langfuse[BLOC]",
+                    "info",
+                    "私有化部署服务端默认关闭 Langfuse（no-op tracer），跳过探活",
+                    category="online",
+                )
+            )
 
         elk_url = kv.get(f"KB_ELK_{grp}_URL", "").rstrip("/")
         elk_user = kv.get(f"KB_ELK_{grp}_USER", "")

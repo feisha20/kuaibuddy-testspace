@@ -26,9 +26,9 @@
 | `suiteId` | 必填 | `"KB-SUITE-001"` | 测试集固定标识 |
 | `suiteVersion` | 合并必填 | 64 位 SHA-256 | 执行器按测试集 Markdown 的 UTF-8 文本生成。与用于渲染的 `--suite` 版本一致。旧报告缺少摘要时只能单份校验，不补猜版本 |
 | `runId` | 必填 | 非空字符串 | UTC 时间戳 + 中文本次概要 + 6 位随机后缀 |
-| `env` | 必填 | `"test"` / `"preprod"` / `"prod"` | **必须使用小写**，与面板顶部环境徽章一致 |
+| `env` | 必填 | `"test"` / `"preprod"` / `"prod"` / `"bloc"` | **必须使用小写**，与面板顶部环境徽章一致 |
 | `taskId` | 推荐 | `"KB-SUITE-001"` / `"TASK-005"` 或 `"无（单次请求）"` | 单次请求严禁虚构 `TASK_ID` |
-| `langfuseEnv` | 推荐 | `"test"` / `"prd"` | 测试填 `test`，预生产/生产填 `prd` |
+| `langfuseEnv` | 推荐 | `"test"` / `"prd"` / `"bloc"` | 测试填 `test`，预生产/生产填 `prd`，私有化填 `bloc`（服务端默认关闭 Langfuse） |
 | `startedAt` / `finishedAt` | 推荐 | `"YYYY-MM-DD HH:MM:SS +08:00"` | 必须携带明确时区 |
 | `durationMs` | 推荐 | 整数（毫秒） | 本次耗时；多 Run 合并时自动累加 |
 | `gitCommit` | 推荐 | 完整 40 位 Git SHA | 由 `suite_helper.py init-run` 自动采集 |
@@ -70,6 +70,7 @@
   - `test`：`connection_name="nacos-kuaibuddy-tkf"`, `data_id="service-agent.yaml"`, `group="DEFAULT_GROUP"`
   - `preprod`：`connection_name="nacos-kuaibuddy-预生产"`, `data_id="service-agent.yaml"`, `group="DEFAULT_GROUP"`
   - `prod`（仅授权后）：`connection_name="nacos-kuaibuddy-生产"`, `data_id="service-agent.yaml"`, `group="DEFAULT_GROUP"`
+  - `bloc`（私有化部署）：当前 DBX 暂未登记私有化 Nacos 连接，缺省保留 `"未采集"`，或手工提供本地文件并通过 `--nacos-yaml` 传入。
 - 仅提取上述非敏感模型名与数值阈值；严禁将 Nacos 中的任何内网密钥、数据库连接串、AK/SK 或鉴权头写入 `envConfig`。若预检时 `dbx` 返回断连（`disconnected`），先提示用户检查连接状态，必要时等待重连；无法连接时保留 `"未采集"` 并禁止编造，事后可补采重渲染。
 
 ## 3. `aiSummary` 外发写作规范与脱敏门禁

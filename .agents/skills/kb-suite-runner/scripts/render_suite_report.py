@@ -423,8 +423,8 @@ def validate_payload(
         raise ValidationError(f"[{source_label}] meta.suiteId 与测试集不一致")
     if "suiteVersion" in meta and meta["suiteVersion"] != active_catalog["suiteVersion"]:
         raise ValidationError(f"[{source_label}] meta.suiteVersion 与当前测试集不一致，请用对应版本的 --suite")
-    if meta["env"] not in ("test", "preprod", "prod"):
-        raise ValidationError(f"[{source_label}] meta.env 必须是 test、preprod 或 prod")
+    if meta["env"] not in ("test", "preprod", "prod", "bloc"):
+        raise ValidationError(f"[{source_label}] meta.env 必须是 test、preprod、prod 或 bloc")
     sources = _source_run_ids(meta)
     valid_case_ids = {c["id"] for c in active_catalog["cases"]}
 
@@ -565,7 +565,7 @@ def merge_payloads(payloads: list[dict], *, compare_envs: bool = False) -> dict:
             or not m.get("suiteVersion") or m["suiteVersion"] != first["meta"]["suiteVersion"]
         ):
             raise ValidationError("多份报告必须具有相同且明确的 meta.suiteId 和 meta.suiteVersion")
-        if m.get("env") not in ("test", "preprod", "prod"):
+        if m.get("env") not in ("test", "preprod", "prod", "bloc"):
             raise ValidationError("目标环境无效")
         groups.setdefault(m["env"], []).append(p)
 

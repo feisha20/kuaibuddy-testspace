@@ -225,7 +225,7 @@ function resolveConfig(flags = {}, env = process.env) {
     username = values.usrname || values.kb_username || values.username;
     password = values.password || values.kb_password;
   } else if (!rawUrl || !companyId || !username || !password) {
-    throw new Error('未明确配置目标环境：请设置 KB_ENV_FILE（.env.test、.env.preprod 或 .env.prod），或完整提供进程变量配置');
+    throw new Error('未明确配置目标环境：请设置 KB_ENV_FILE（.env.test、.env.preprod、.env.prod 或 .env.bloc），或完整提供进程变量配置');
   }
 
   if (!rawUrl || !companyId || !username || !password) {
@@ -919,7 +919,7 @@ const USAGE = `用法：kb_e2e.js <子命令> [参数]
   agents                            列出可用 agent
   skills                            列出可用技能
 
-配置：KB_ENV_FILE 选择 .env.test、.env.preprod 或 .env.prod
+配置：KB_ENV_FILE 选择 .env.test、.env.preprod、.env.prod 或 .env.bloc
 也可完整提供 KB_URL、KB_COMPANY_ID、KB_USERNAME、KB_PASSWORD，进程变量模式支持 --url <地址>
 通用：--token-file <路径> --timeout <秒> --verbose --json
 生产保护：针对生产环境执行 ask / batch / 非只读 api 须显式加 --confirm-prod

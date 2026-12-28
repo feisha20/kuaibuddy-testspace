@@ -2,7 +2,7 @@
 """KB-SUITE-001 统一跨环境参数化执行入口。
 
 支持：
-- 多环境目标（test / preprod / prod），其中 --env prod 强制要求 --confirm-prod
+- 多环境目标（test / preprod / prod / bloc），其中 --env prod 强制要求 --confirm-prod
 - 全部或局部 CASE 调度（--all 或 --cases CASE-01,CASE-03）
 - 并行阶段调度（--parallel 时非排他组并发、CASE-08 独立串行收尾防余额污染）
 - Nacos service-agent.yaml 自动解析（--nacos-yaml），提取 envConfig 6 项与压缩阈值
@@ -538,7 +538,7 @@ def _record_outcome(run_dir: Path, report: dict, selected: list[str], gate_code:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="KB-SUITE-001 多环境参数化自动化执行器")
-    parser.add_argument("--env", required=True, choices=("test", "preprod", "prod"), help="目标执行环境")
+    parser.add_argument("--env", required=True, choices=("test", "preprod", "prod", "bloc"), help="目标执行环境")
     scope_group = parser.add_mutually_exclusive_group(required=True)
     scope_group.add_argument("--all", action="store_true", help="执行目录全部用例，存在未登记项时先中止")
     scope_group.add_argument("--cases", action="append", help="指定待执行用例（支持逗号分隔或重复传入，如 CASE-01,CASE-03）")

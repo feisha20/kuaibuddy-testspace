@@ -122,6 +122,15 @@ class RenderReportTest(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;", html_out)
         self.assertIn("\\u003c/script\\u003e", html_out)
 
+    def test_bloc_env_supported_in_render_and_export(self) -> None:
+        import export_formats as ef
+
+        self.assertIn("bloc", rr.VALID_ENVS)
+        self.assertIn("bloc", ef.ENV_DISPLAY_MAP)
+        doc = copy.deepcopy(self.sample)
+        doc["meta"]["env"] = "bloc"
+        self.assertEqual(rr.validate_payload(doc), [])
+
     def test_credentials_always_blocked_even_with_allow_internal(self) -> None:
         cases = [
             ("Bearer", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456"),

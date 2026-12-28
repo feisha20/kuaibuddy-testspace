@@ -145,6 +145,27 @@ class SuiteHelperTests(unittest.TestCase):
             chk = run_cli("check-and-render", "--check-only", "--data", str(skeleton_path))
             self.assertEqual(chk.returncode, 0, chk.stderr)
 
+    def test_init_run_bloc_skeleton_passes_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            res = run_cli(
+                "init-run",
+                "--summary",
+                "私有化核心能力验证",
+                "--env",
+                "bloc",
+                "--init-report-json",
+                "--root",
+                str(root),
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            info = json.loads(res.stdout)
+            self.assertEqual(info["env"], "bloc")
+            self.assertEqual(info["langfuseEnv"], "bloc")
+            skeleton_path = Path(info["runDir"]) / "artifacts" / "report-data.json"
+            chk = run_cli("check-and-render", "--check-only", "--data", str(skeleton_path))
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
     def test_init_run_rejects_invalid_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             res1 = run_cli("init-run", "--summary", "pure-english-only", "--root", tmp)

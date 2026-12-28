@@ -30,6 +30,7 @@ ENV_TO_LANGFUSE = {
     "test": "test",
     "preprod": "prd",
     "prod": "prd",
+    "bloc": "bloc",
 }
 DEFAULT_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "

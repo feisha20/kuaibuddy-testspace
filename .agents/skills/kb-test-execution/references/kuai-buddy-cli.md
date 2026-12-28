@@ -7,6 +7,7 @@
 | 测试 | `KB_ENV_FILE=.env.test` |
 | 预生产 | `KB_ENV_FILE=.env.preprod` |
 | 生产 | `KB_ENV_FILE=.env.prod` |
+| 私有化部署 | `KB_ENV_FILE=.env.bloc` |
 
 每次调用都显式提供对应的 `KB_ENV_FILE`。配置文件使用 `url`、`companyid`、`usrname`、`password`，与本次授权的站点及账号核对后再使用。没有指定配置文件时，也可以通过进程环境完整提供 `KB_URL`、`KB_COMPANY_ID`、`KB_USERNAME`、`KB_PASSWORD`。该方式也支持用 `--url` 显式覆盖地址。两种配置方式互斥；配置缺失或方式冲突时，脚本在请求发出前退出。通过本机可信配置加载器注入凭据，避免把真实值写入命令、日志或报告。
 

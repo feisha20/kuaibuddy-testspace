@@ -12,9 +12,9 @@
 
 > **ELK 排障两条必知规则**：
 > - **`safeStack` 脱敏特性**：`RunDiagnostics.safeStack` 会剥离异常原始 message，仅保留 `异常类名 + [bizCode/httpStatus/sandboxCode] + 堆栈行号`；看到此类堆栈直接拿**类名 + 行号**查源码，不要在 ELK 盲搜错误文案。原始异常文案看 `[RunLifecycle] run 失败`（`ERROR`）或中间件日志。
-> - **跨服务 `--index` 映射**：默认查 `service-agent`（如 `kst-logs-kuaibuddy_service_agent-*` / `tkuaibuddy_service_agent-*`）；网关鉴权查 `web-agent`/`gateway`、文件库/Skill 导入/积分接口查 `web-agent`、空闲沙箱回收/定时任务调度查 `service-job`。注意预生产日志采集边界见 [K-010](../../../../docs/已确认经验.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)。
+> - **跨服务 `--index` 映射**：默认查 `service-agent`（如 `kst-logs-kuaibuddy_service_agent-*` / `tkuaibuddy_service_agent-*` / 私有化 `kstkuaibuddy_service_agent-*`）；私有化已核实其余四类索引：`kst-logs-kstkuaibuddy_web_agent-*`、`kstkuaibuddy_service_job-*`、`kstkuaibuddy_gateway-*`、`kstkuaibuddy_service_video-*`。网关鉴权查 `web-agent`/`gateway`、文件库/Skill 导入/积分接口查 `web-agent`、空闲沙箱回收/定时任务调度查 `service-job`。注意预生产日志采集边界见 [K-010](../../../../docs/已确认经验.md#k-010生产与预生产共用-langfuse--mysql-时的四维归属核验方法与跨环境扫描假象)。
 
-从仓库根目录运行。示例中的 `<观测组>` 按已授权目标选择 `test` 或 `prd`，其余尖括号内容替换为实值。`<证据目录>` 指本次快查目录或正式 Run 的相应子目录。
+从仓库根目录运行。示例中的 `<观测组>` 按已授权目标选择 `test`、`prd` 或 `bloc`，其余尖括号内容替换为实值。`<证据目录>` 指本次快查目录或正式 Run 的相应子目录。
 
 ```bash
 # 第一步按运行标识定位主机，记录 elk_run.md 和 elk_run.json

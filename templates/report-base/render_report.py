@@ -33,6 +33,7 @@ VALID_ENVS = {
     "test": ("测试环境 · test", "brand"),
     "preprod": ("预生产 · preprod", "brand"),
     "prod": ("生产环境 · prod", "block"),
+    "bloc": ("私有化部署 · bloc", "brand"),
     "multi": ("多环境对比", "brand"),
     "demo": ("示例数据", "neutral"),
 }

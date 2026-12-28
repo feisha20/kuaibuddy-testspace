@@ -154,6 +154,15 @@ class SuiteRunnerTest(unittest.TestCase):
             self.assertEqual(preview["compactionTriggerTokens"], 400000)
             self.assertEqual(preview["stages"][-1]["lanes"][0]["cases"], ["CASE-08"])
 
+        bloc_buf = io.StringIO()
+        with redirect_stdout(bloc_buf):
+            rc_bloc = run_suite.main(["--env", "bloc", "--cases", "CASE-01", "--dry-run"])
+        self.assertEqual(rc_bloc, 0)
+        bloc_preview = json.loads(bloc_buf.getvalue())
+        self.assertEqual(bloc_preview["env"], "bloc")
+        self.assertEqual(bloc_preview["envFile"], ".env.bloc")
+        self.assertEqual(bloc_preview["langfuseEnv"], "bloc")
+
     def _sample_passed_cases(self) -> list[dict]:
         c01 = evaluate_case01(
             {

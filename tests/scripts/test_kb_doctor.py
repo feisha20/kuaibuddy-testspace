@@ -123,6 +123,62 @@ class KbDoctorTest(unittest.TestCase):
             self.assertIn("KB_REPORT_BROWSER", by_name["report_browser"]["detail"])
             self.assertIn(by_name["report_pillow"]["status"], ("ok", "info"))
 
+    def test_bloc_offline_skips_langfuse_and_blocks_prod_hostname(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env.observability").write_text(
+                "KB_LANGFUSE_TEST_URL=https://lf-t.invalid\n"
+                "KB_LANGFUSE_TEST_PUBLIC_KEY=pk-lf-t\n"
+                "KB_LANGFUSE_TEST_SECRET_KEY=sk-lf-t\n"
+                "KB_ELK_TEST_URL=https://elk-t.invalid\n"
+                "KB_ELK_TEST_USER=u\n"
+                "KB_ELK_TEST_PASSWORD=p\n"
+                "KB_ELK_TEST_INDEX=kst-test-*\n"
+                "KB_LANGFUSE_PRD_URL=https://lf-p.invalid\n"
+                "KB_LANGFUSE_PRD_PUBLIC_KEY=pk-lf-p\n"
+                "KB_LANGFUSE_PRD_SECRET_KEY=sk-lf-p\n"
+                "KB_ELK_PRD_URL=https://elk-p.invalid\n"
+                "KB_ELK_PRD_USER=u\n"
+                "KB_ELK_PRD_PASSWORD=p\n"
+                "KB_ELK_PRD_INDEX=kst-prd-*\n",
+                encoding="utf-8",
+            )
+            # 无 .env.bloc 且无 BLOC 配置时，全局离线体检应为 info 不告警
+            global_report = kb_doctor.run_doctor(root=root, env_name=None, offline=True)
+            self.assertTrue(global_report["ok"])
+            global_by_name = {c["name"]: c for c in global_report["checks"]}
+            self.assertEqual(global_by_name["observability[BLOC]"]["status"], "info")
+
+            # 配置 .env.bloc 与仅 ELK 的 BLOC 观测组应通过
+            (root / ".env.bloc").write_text(
+                "url=https://kstbuddy.example.invalid/work/chat\ncompanyid=880001\nusrname=tester\npassword=p\n",
+                encoding="utf-8",
+            )
+            with (root / ".env.observability").open("a", encoding="utf-8") as fh:
+                fh.write(
+                    "KB_ELK_BLOC_URL=https://elk-b.invalid\n"
+                    "KB_ELK_BLOC_USER=u\n"
+                    "KB_ELK_BLOC_PASSWORD=p\n"
+                    "KB_ELK_BLOC_INDEX=kst-bloc-*\n"
+                )
+            bloc_report = kb_doctor.run_doctor(root=root, env_name="bloc", offline=True)
+            self.assertTrue(bloc_report["ok"])
+            by_name = {c["name"]: c for c in bloc_report["checks"]}
+            self.assertEqual(by_name[".env.bloc"]["status"], "ok")
+            self.assertEqual(by_name["observability[BLOC]"]["status"], "ok")
+            self.assertIn("关闭 Langfuse", by_name["observability[BLOC]"]["detail"])
+
+            # .env.bloc 误配生产域名应被拦截
+            (root / ".env.bloc").write_text(
+                "url=https://kuaibuddy.kuaishang.cn/work/chat\ncompanyid=1\nusrname=u\npassword=p\n",
+                encoding="utf-8",
+            )
+            bad_report = kb_doctor.run_doctor(root=root, env_name="bloc", offline=True)
+            self.assertFalse(bad_report["ok"])
+            bad_by_name = {c["name"]: c for c in bad_report["checks"]}
+            self.assertEqual(bad_by_name[".env.bloc"]["status"], "fail")
+            self.assertIn("防误配", bad_by_name[".env.bloc"]["detail"])
+
     def test_self_test_suites_point_to_existing_paths(self) -> None:
         suites = self_test.build_suites(self_test.DEFAULT_ROOT, fast=False)
         self.assertGreaterEqual(len(suites), 7)

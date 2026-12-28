@@ -7,7 +7,7 @@
 - 核对静默工具时注意 [K-003](../../../../docs/已确认经验.md#k-003静默工具调用不落库且不透出-sse排查需查-langfuseelk)。`load_skill_through_path`、`qianchui_get_mcp_token`、`qianchui_load_diagnosis_card`、`ping` 不落 `session_short_term_memory`。
 - 只有摘要不足且具备原文读取权限时才取 IO。输出前脱敏。若未采集用量，不根据摘要中的零值推断模型无输出。
 
-从仓库根目录运行。示例中的 `<观测组>` 按已授权目标选择 `test` 或 `prd`，其余尖括号内容替换为实值。`<证据目录>` 指本次快查目录或正式 Run 的相应子目录。
+从仓库根目录运行。示例中的 `<观测组>` 按已授权目标选择 `test` 或 `prd`（私有化部署 `bloc` 服务端默认强制关闭 Langfuse 使用 `no-op tracer`，不经 Langfuse 排查；仅未来开启并配置 `KB_LANGFUSE_BLOC_*` 后才使用 `--env bloc`），其余尖括号内容替换为实值。`<证据目录>` 指本次快查目录或正式 Run 的相应子目录。
 
 ```bash
 # 已知观测组时先取用量和工具摘要

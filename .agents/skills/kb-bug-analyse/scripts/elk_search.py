@@ -268,7 +268,7 @@ def fetch_logs(cfg, keywords, mode, time_from, time_to, max_lines, logger=None, 
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Search ELK logs for KuaiBuddy services")
-    parser.add_argument("--env", choices=["prd", "test", "dev"], required=True, help="Environment: prd, test or dev")
+    parser.add_argument("--env", choices=["prd", "test", "dev", "bloc"], required=True, help="Environment: prd, test, dev or bloc")
     parser.add_argument("--keywords", nargs="*", default=None, help="Search keywords (optional when using --logger/--level)")
     parser.add_argument("--exclude", nargs="*", default=None, help="Exclude keywords via bool.must_not match_phrase")
     parser.add_argument("--mode", choices=["and", "or"], default="and")

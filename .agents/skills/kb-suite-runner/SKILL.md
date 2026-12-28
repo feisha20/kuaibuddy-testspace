@@ -1,6 +1,6 @@
 ---
 name: kb-suite-runner
-description: 在 KuaiBuddy 测试、预生产或生产环境执行 KB-SUITE-001 回归测试集（单用例、局部组合或全量回归），联动 Langfuse/API/Nacos 采集多口径证据，并将结果校验渲染或合并为可离线分享的标准化 HTML 回归报告时使用。
+description: 在 KuaiBuddy 测试、预生产、生产或私有化部署环境执行 KB-SUITE-001 回归测试集（单用例、局部组合或全量回归），联动 Langfuse/API/Nacos 采集多口径证据，并将结果校验渲染或合并为可离线分享的标准化 HTML 回归报告时使用。
 ---
 
 # KuaiBuddy KB-SUITE-001 回归执行与报告生成
@@ -43,12 +43,13 @@ python3 -B .agents/skills/kb-suite-runner/scripts/run_suite.py --env preprod --a
 | `test`（测试） | `.env.test` | `test` | `nacos-kuaibuddy-tkf` | `kuaibuddy-tkf` | 按任务确认测试数据与读写范围 |
 | `preprod`（预生产） | `.env.preprod` | `prd`（与生产共用，须按 `runId`/`threadId` 过滤） | `nacos-kuaibuddy-预生产` | `kuaibuddy-生产`（共用库，须核实归属） | 按任务确认读写、配额及清理范围 |
 | `prod`（生产） | `.env.prod` | `prd` | `nacos-kuaibuddy-生产` | `kuaibuddy-生产` | **必须获用户明确授权后方可连线与执行** |
+| `bloc`（私有化部署） | `.env.bloc` | `bloc`（服务端默认关闭 Langfuse，依赖 Langfuse 轨迹断言的用例会受限） | 暂未在 DBX 登记（缺省标 `未采集`） | `kuaibuddy-168168` | 按任务确认测试数据与读写清理范围 |
 
 ## 端到端执行流程
 
 ### 步骤 1：范围确认与环境预检
 
-1. 明确目标环境（`test` / `preprod` / `prod`）、本次执行的 Case 子集（支持单用例、局部组合或全量回归），以及是否复用长期 `TASK_ID`（默认单次请求不分配 `TASK_ID`）。执行前先读取 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中对应 `CASE-xx` 小节，确认最新提示词、前置门槛与验收口径。
+1. 明确目标环境（`test` / `preprod` / `prod` / `bloc`）、本次执行的 Case 子集（支持单用例、局部组合或全量回归），以及是否复用长期 `TASK_ID`（默认单次请求不分配 `TASK_ID`）。执行前先读取 [KB-SUITE-001.md](../../../tests/cases/KB-SUITE-001.md) 中对应 `CASE-xx` 小节，确认最新提示词、前置门槛与验收口径。
 2. 执行器默认在初始化后统一登录。仅手工执行时自行刷新对应环境的隔离令牌缓存（禁止打印令牌原文）：
    ```bash
    KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js login --force --json
@@ -70,14 +71,14 @@ python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
   --task-id KB-SUITE-001 \
   --summary "核心能力跨环境回归" \
   --run-summary "<本次环境与范围，如：预生产全量回归>" \
-  --env <test|preprod|prod> \
+  --env <test|preprod|prod|bloc> \
   --init-report-json
 
 # 临时单次专项回归（不带 --task-id，归档至 .runtime/requests/）
 python3 .agents/skills/kb-suite-runner/scripts/suite_helper.py init-run \
   --summary "<对象模块+验证目标，如：预生产核心能力局部回归>" \
   --run-summary "<本次具体范围>" \
-  --env <test|preprod|prod> \
+  --env <test|preprod|prod|bloc> \
   --init-report-json
 ```
 
