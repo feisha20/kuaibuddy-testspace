@@ -32,7 +32,7 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 |---|---|---|
 | `CASE-01` | 多轮基础对话与静态前缀 Prompt Cache | 跨轮缓存命中率 ≥ 90%、`#93803` 前缀隔离（[K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)） |
 | `CASE-03` | 长期记忆写入、跨会话召回、异常兜底与精准删除 | `#93803` `<account_context_snapshot>` 召回、无 `4057`/`4059` |
-| `CASE-06` | 定时任务全生命周期、真实触发与会话隔离 | 周期调度创建/改频/真实触发、`#94232` 鉴权、定时会话无真实记忆 |
+| `CASE-06` | 定时任务全生命周期、真实触发与会话隔离 | 周期调度创建/改频/真实触发、`#94232` 鉴权、定时会话无调度与记忆写删工具（`#93817` 个人定时只读 `memory_read`） |
 | `CASE-07` | 沙箱文件/CLI 工具链、联网 `web_fetch` 与大输出卸载 | `web_search` 禁用隔离、`ToolResultEviction`、无 `4052`/`4053` |
 | `CASE-08` | SSE 断连重放、并发 `4006`、真中断与四方积分对账 | `#93411` 取消真中断、余额与 `DEDUCT`/`CONSUME` 零误差闭合 |
 | `CASE-10` | 文生图 + 图生图自动入库与物理删除 | `K-009` 免调 `save_image_to_library`、删后 COS 返回 `404` |

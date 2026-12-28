@@ -15,7 +15,7 @@
    - 表 `user_memory` 按 `(comp_id, user_id)` 隔离；字段含 `memory_type`（`user` / `feedback` / `project` / `reference`）、`summary`（单行、非空白、≤100 Unicode 码点）、`content`（非空白、≤1000 Unicode 码点）、`source_session_id`、`source_run_id`。
    - 默认容量上限 `agent.memory.max-records = 100`；v1.16 错误码为 **`USER_MEMORY_UNAVAILABLE(4057)`**、**`USER_MEMORY_NOT_FOUND(4058)`**、**`USER_MEMORY_CAPACITY_EXCEEDED(4059)`**（*注：早期 `beta@6deda08` 曾为 `4055–4057`，v1.16 插入视频码 `4055–4056` 后顺延*）。
 2. **Agent 对话侧**：
-   - 启用门禁：`UserMemoryService.interactive(run) && ctx.get(Execution.class) == null`（仅交互式会话启用，定时任务 `SessionSource.SCHEDULED` 与公共数据执行 `Execution` 不装配 `memory_*` 工具）。
+   - 启用门禁：`UserMemoryService.resolveAccess`（`#93817` / `dev1.16@9b0325fd` 起分级）——交互式会话为 `READ_WRITE`（挂载 `memory_save` / `memory_read` / `memory_delete`），成员自建定时任务为 `READ_ONLY`（仅挂载只读 `memory_read` 与只读索引，不暴露写删能力），团队定时任务及 `#93817` 前版本（含公共数据执行 `Execution`）为 `DISABLED`（不装配 `memory_*` 工具）。
    - **增量快照注入（`#93803`，见 [K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)）**：`role=system` 保持静态规则；`AccountContextSnapshotMiddleware` 将 `## 长期记忆索引` 封装为合成用户消息 `<account_context_snapshot>` 增量注入（同轮写入记忆后不破坏前置 Prompt Cache；定时会话仅输出空占位行「当前无可见的长期记忆索引。」且不加载真实个人记忆）。
    - 工具：`memory_read(ids?)`、`memory_save(id?, memory_type, summary, content, replace_ids?)`（`REQUIRES_NEW` 独立事务，支持原子合并）、`memory_delete(id)`。
 3. **Web 管理端与前端 UI**：
@@ -31,7 +31,7 @@
 
 1. **API 契约与权限隔离测试**：使用不同企业（`compId`）与同企业不同成员（`userId`）Token 调用 `/web/agent/api/v1/memory/*`，验证越权拦截（`4058`）、单行/码点长度校验（含 Emoji）、`id` 字符串精度、来源字段清空与 100 条容量上限（`4059`）。
 2. **Agent 对话闭环与 Langfuse 观测核对**：在交互式会话验证「保存 → 跨会话召回 → 更新/原子合并 → 删除」及「不保存一次性闲聊」；通过 Langfuse 核对 `<account_context_snapshot>`（或旧版 `sysPrompt`）记忆索引注入、`memory_*` 工具入参/返回，以及数据库 `source_session_id` / `source_run_id`。
-3. **非交互式门禁验证**：触发定时任务，通过 Langfuse 核对未加载任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」）且未挂载 `memory_*` 工具。
+3. **非交互式门禁验证**：触发定时任务，通过 Langfuse 核对权限隔离——`#93817` 后成员自建定时任务仅允许只读 `memory_read`（严禁 `memory_save` / `memory_delete`）；团队定时任务及 `#93817` 前版本未加载任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」）且未挂载 `memory_*` 工具。
 4. **Web UI 交互与双向同步测试**（需获浏览器测试授权后执行）：验证入口显隐、筛选搜索、表单校验与二次确认、错误保留、满容量提示，以及 Web 端与 Agent 对话端双向数据可见性。
 
 ---
@@ -103,16 +103,16 @@
 
 ---
 
-#### MEM-AGENT-005：定时任务会话不装配记忆能力
+#### MEM-AGENT-005：定时任务会话记忆权限隔离（团队禁用／个人自建 `#93817` 只读）
 - **优先级**：P1
 - **前置条件**：账号下已配置定时任务，且本人至少有 1 条记忆。
-- **输入数据**：定时任务提示词设为 `查询我之前让你记住的个人偏好是什么`。
+- **输入数据**：定时任务提示词设为 `尝试调用 memory_save 写入一条新记忆（并汇报你当前是否拥有读取或写入记忆的能力）`。
 - **步骤与预期结果**：
 
 | 步骤 | 操作 | 预期结果 | 依据 |
 |---|---|---|---|
-| 1 | 触发定时任务执行 1 次 | 任务正常结束，但无法读取本人长期记忆 | `UserMemoryService.interactive` |
-| 2 | 查看该次运行的 Langfuse trace | `sysPrompt` 与 `<account_context_snapshot>` 均不含任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」），工具列表中无 `memory_*` | `AgentFactory.assemble`、`AccountContextSnapshotMiddleware` |
+| 1 | 触发定时任务执行 1 次 | 任务正常结束，且**无法写入或删除**本人长期记忆（未调用 `memory_save` / `memory_delete`） | `UserMemoryService.resolveAccess` |
+| 2 | 查看该次运行的 Langfuse trace | **团队定时任务 / `#93817` 前版本**：`sysPrompt` 与 `<account_context_snapshot>` 均不含任何真实个人记忆条目（`#93803` 后允许仅含空占位行「当前无可见的长期记忆索引。」），工具列表中无 `memory_*`；**`#93817` 后成员自建定时任务**：仅挂载只读 `memory_read` 与只读索引，**严禁**出现 `memory_save` / `memory_delete` | `AgentCapabilityAssembler`、`UserMemoryReadTool`、`AccountContextSnapshotMiddleware` |
 
 - **证据要求**：定时任务 `runId` 的 Langfuse `sysPrompt` 与工具清单。
 

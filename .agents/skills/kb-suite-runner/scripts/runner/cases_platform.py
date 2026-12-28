@@ -246,12 +246,17 @@ def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
     cleanup_ok = (owned and cleanup.get("absentAfter") is True and cleanup.get("baselineIntact") is True
                   and not cleanup.get("error"))
     cron_triggered = s4.get("cronTriggered") is True
+    mem_tools = s4.get("mountedMemoryTools")
+    mem_isolation_ok = isinstance(mem_tools, list) and (
+        (mem_tools == [] and s4.get("hasMemoryIndex") is False)
+        or (mem_tools == ["memory_read"] and isinstance(s4.get("hasMemoryIndex"), bool))
+    )
     sched_ok = (
         cron_triggered and s4.get("execStatus") == "success"
         and str(s4.get("schedThreadId", "")).startswith("sched_")
         and s4.get("answerMatched") is True
-        and s4.get("hasMemoryIndex") is False
-        and s4.get("mountedScheduleTools") == [] and s4.get("mountedMemoryTools") == []
+        and s4.get("mountedScheduleTools") == []
+        and mem_isolation_ok
     )
     step4_status = "passed" if sched_ok else ("failed" if cron_triggered and not raw.get("blockedReason") else "blocked")
     if raw.get("blockedReason"):
@@ -316,7 +321,7 @@ def evaluate_case06(raw: dict[str, Any], ctx: RunnerContext | None = None) -> di
             {
                 "name": "Step 4：XXL-JOB 到点触发与定时会话隔离",
                 "status": step4_status,
-                "expected": "Cron 准时触发输出 KB-SUITE-SCHED-OK-8848，无长期记忆索引与调度/记忆工具",
+                "expected": "Cron 准时触发输出 KB-SUITE-SCHED-OK-8848，无调度工具且无记忆写删工具（#93817 个人定时允许只读 memory_read）",
                 "actual": (
                     f"触发状态={s4.get('execStatus')}，memIdx={s4.get('hasMemoryIndex')}，"
                     f"schedTools={s4.get('mountedScheduleTools')}，memTools={s4.get('mountedMemoryTools')}"

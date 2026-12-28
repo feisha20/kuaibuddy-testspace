@@ -153,6 +153,39 @@ class FakeRunner:
                 "tools": [],
             }
             return {"rootEnded": True, "raw": [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]}
+        if self.fault in ("v2-readonly-mem-empty", "v2-mem-write-leak", "v2-sched-tool-leak"):
+            tools_map = {
+                "v2-readonly-mem-empty": [{"name": "memory_read"}],
+                "v2-mem-write-leak": [{"name": "memory_read"}, {"name": "memory_save"}],
+                "v2-sched-tool-leak": [{"name": "memory_read"}, {"name": "create_schedule"}],
+            }
+            payload = {
+                "messages": [
+                    {"role": "system", "parts": [{"type": "text", "content": "定时系统提示词"}]},
+                    {"role": "user", "parts": [{"type": "text", "content": (
+                        "<account_context_snapshot>\n"
+                        "## 长期记忆索引\n"
+                        "当前无可见的长期记忆索引。\n\n"
+                        "</account_context_snapshot>"
+                    )}]},
+                ],
+                "tools": tools_map[self.fault],
+            }
+            return {"rootEnded": True, "raw": [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]}
+        if self.fault == "v2-readonly-mem-with-index":
+            payload = {
+                "messages": [
+                    {"role": "system", "parts": [{"type": "text", "content": "定时系统提示词"}]},
+                    {"role": "user", "parts": [{"type": "text", "content": (
+                        "<account_context_snapshot>\n"
+                        "## 长期记忆索引\n"
+                        "- [534] feedback：只读可见的长期记忆\n\n"
+                        "</account_context_snapshot>"
+                    )}]},
+                ],
+                "tools": [{"name": "memory_read"}],
+            }
+            return {"rootEnded": True, "raw": [{"type": "GENERATION", "input": json.dumps(payload, ensure_ascii=False)}]}
         if self.fault == "v2-real-mem-leak":
             payload = {
                 "messages": [
@@ -275,6 +308,22 @@ class ScheduleOwnershipTest(unittest.TestCase):
         _, res_leak, raw_leak = self.exercise("v2-real-mem-leak")
         self.assertEqual(res_leak["status"], "failed", raw_leak)
         self.assertTrue(raw_leak["step4"]["hasMemoryIndex"])
+
+    def test_readonly_memory_allowed_while_write_and_schedule_tools_rejected(self):
+        _, res_ro_empty, raw_ro_empty = self.exercise("v2-readonly-mem-empty")
+        self.assertEqual(res_ro_empty["status"], "passed", raw_ro_empty)
+        self.assertFalse(raw_ro_empty["step4"]["hasMemoryIndex"])
+        self.assertEqual(raw_ro_empty["step4"]["mountedMemoryTools"], ["memory_read"])
+
+        _, res_ro_idx, raw_ro_idx = self.exercise("v2-readonly-mem-with-index")
+        self.assertEqual(res_ro_idx["status"], "passed", raw_ro_idx)
+        self.assertTrue(raw_ro_idx["step4"]["hasMemoryIndex"])
+        self.assertEqual(raw_ro_idx["step4"]["mountedMemoryTools"], ["memory_read"])
+
+        for fault in ("v2-mem-write-leak", "v2-sched-tool-leak"):
+            with self.subTest(fault=fault):
+                _, res_bad, raw_bad = self.exercise(fault)
+                self.assertEqual(res_bad["status"], "failed", raw_bad)
 
     def test_v2_double_escaped_multiline_list_schedules(self):
         ctx_ok, res_ok, raw_ok = self.exercise("v2-double-escaped-list")

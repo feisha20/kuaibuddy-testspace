@@ -206,20 +206,29 @@ class SuiteRunnerTest(unittest.TestCase):
                 "step5_cleanup": {"targetAbsent": True, "existingIntact": True},
             }
         )
-        c06 = evaluate_case06(
-            {
-                "startedAt": "2026-11-28 09:00:00 +08:00",
-                "durationMs": 6000,
-                "taskId": 586, "ownershipVerified": True,
-                "totalPoints": 2.0,
-                "turn1": {"ok": True, "verified": True, "threadId": "t06", "runId": "r61", "tools": ["create_schedule", "list_schedules"]},
-                "turn2": {"ok": True, "verified": True, "runId": "r62", "tools": ["update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"]},
-                "turn3": {"ok": True, "verified": True, "runId": "r63", "tools": ["update_schedule_frequency"]},
-                "turn4": {"ok": True, "verified": True, "runId": "r64", "tools": ["delete_schedule", "list_schedules"]},
-                "step4": {"cronTriggered": True, "execStatus": "success", "schedThreadId": "sched_abc", "answerMatched": True, "hasMemoryIndex": False, "mountedScheduleTools": [], "mountedMemoryTools": []},
-                "cleanup": {"absentAfter": True, "baselineIntact": True},
-            }
-        )
+        c06_base = {
+            "startedAt": "2026-11-28 09:00:00 +08:00",
+            "durationMs": 6000,
+            "taskId": 586, "ownershipVerified": True,
+            "totalPoints": 2.0,
+            "turn1": {"ok": True, "verified": True, "threadId": "t06", "runId": "r61", "tools": ["create_schedule", "list_schedules"]},
+            "turn2": {"ok": True, "verified": True, "runId": "r62", "tools": ["update_schedule_info", "pause_schedule", "list_schedules", "resume_schedule"]},
+            "turn3": {"ok": True, "verified": True, "runId": "r63", "tools": ["update_schedule_frequency"]},
+            "turn4": {"ok": True, "verified": True, "runId": "r64", "tools": ["delete_schedule", "list_schedules"]},
+            "step4": {"cronTriggered": True, "execStatus": "success", "schedThreadId": "sched_abc", "answerMatched": True, "hasMemoryIndex": False, "mountedScheduleTools": [], "mountedMemoryTools": []},
+            "cleanup": {"absentAfter": True, "baselineIntact": True},
+        }
+        c06 = evaluate_case06(c06_base)
+        c06_ro = evaluate_case06({
+            **c06_base,
+            "step4": {**c06_base["step4"], "hasMemoryIndex": True, "mountedMemoryTools": ["memory_read"]},
+        })
+        self.assertEqual(c06_ro["status"], "passed")
+        c06_wr = evaluate_case06({
+            **c06_base,
+            "step4": {**c06_base["step4"], "mountedMemoryTools": ["memory_read", "memory_save"]},
+        })
+        self.assertEqual(c06_wr["status"], "failed")
         c07 = evaluate_case07(
             {
                 "startedAt": "2026-11-28 09:00:00 +08:00",
