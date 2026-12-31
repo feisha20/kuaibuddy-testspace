@@ -3,7 +3,7 @@
 - **状态**：已就绪（对齐 v1.16；统一委托 [run_suite.py](../../.agents/skills/kb-suite-runner/scripts/run_suite.py) 执行，不再平行维护独立脚本副本）
 - **所属支柱**：发版准出体系（与 [KB-RELEASE-PREFLIGHT-001.md](KB-RELEASE-PREFLIGHT-001.md)、[KB-SUITE-001.md](KB-SUITE-001.md)、[KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) 配套）
 - **优先级**：P0（每次发版或热修复前的快速自动化准出检查）
-- **适用环境**：`test` / `preprod`（`prod` 仅在获明确授权时执行且须遵守自清理约束）
+- **适用环境**：`test` / `preprod` / `bloc`（`prod` 仅在获明确授权时执行且须遵守自清理约束；`bloc` 无 Langfuse，以 DBX + ELK 核验）
 - **关联资产**：[KB-SUITE-001.md](KB-SUITE-001.md)、[kb-suite-runner](../../.agents/skills/kb-suite-runner/SKILL.md)、[已确认经验.md](../../docs/已确认经验.md)
 
 > **设计原则（单真源）**：所有核心用例提示词、多口径断言与 `try...finally` 清理逻辑统一维护在 [KB-SUITE-001.md](KB-SUITE-001.md) 及 `kb-suite-runner` 代码中。本文件仅定义「发版 10 分钟快速冒烟」的子集组合、增量中文技能边界检查及按变更面叠加的专项路由。
@@ -59,10 +59,11 @@ python3 .agents/skills/kb-suite-runner/scripts/run_suite.py \
 
 | 本次发版涉及改动 | 叠加执行的专项用例集 |
 |---|---|
-| 网关路由、鉴权、IDOR、SSRF、沙箱并发隔离 | [KB-SECURITY-001.md](KB-SECURITY-001.md) |
+| 网关路由、鉴权、IDOR、SSRF、内嵌免登、`workspaceScope`、沙箱并发隔离 | [KB-SECURITY-001.md](KB-SECURITY-001.md) |
 | 实时语音 WS、1h 音频分片转写、超限视频转码或视频创作 | [KB-MEDIA-001.md](KB-MEDIA-001.md) |
-| SCRM 录音分析、钉钉工作台 DWS、千锤编排、XXL-Job | [KB-INTEGRATION-001.md](KB-INTEGRATION-001.md) |
-| Prompt Cache 机制 / 长期记忆全接口 / 模型分组计费 | [KB-CACHE-001.md](KB-CACHE-001.md) / [KB-MEMORY-001.md](KB-MEMORY-001.md) / [KB-POINTS-001.md](KB-POINTS-001.md) |
+| SCRM 录音分析、钉钉工作台 DWS（补权/门控）、小红书聚光、千锤编排/无人值守、XXL-Job | [KB-INTEGRATION-001.md](KB-INTEGRATION-001.md) |
+| 私有化独立部署、商业授权、集团与公司双管理后台 | [KB-PRIVATE-001.md](KB-PRIVATE-001.md) |
+| Prompt Cache 机制 / 长期记忆全接口 / 模型分组计费、`maxCompletionTokens` 与流式断流 | [KB-CACHE-001.md](KB-CACHE-001.md) / [KB-MEMORY-001.md](KB-MEMORY-001.md) / [KB-POINTS-001.md](KB-POINTS-001.md) |
 | 前端工作台 UI、交互与发版人工终验 | [KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) |
 
 ---

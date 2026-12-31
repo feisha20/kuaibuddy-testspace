@@ -1,8 +1,8 @@
 # KB-INTEGRATION-001：开放接口与外部生态集成专项测试用例集
 
-- **状态**：已验证 / 按需回归（整合 SCRM 录音分析、钉钉工作台 DWS、千锤对话流程编排与 XXL-Job 自动重登专项）
+- **状态**：已验证 / 按需回归（整合 SCRM 录音分析、钉钉工作台 DWS 按需补权与门控、千锤编排与无人值守上下文、小红书聚光广告授权与 XXL-Job 自动重登专项）
 - **所属支柱**：能力域专项回归（持久能力域，后续迭代新增第三方开放接口、办公渠道与外部专家集成用例直接追加至本文件）
-- **优先级**：P1（涉及 SCRM、DWS 钉钉、千锤或定时调度底层改动时必跑）
+- **优先级**：P1（涉及 SCRM、DWS 钉钉、千锤、广告授权或定时调度底层改动时必跑）
 - **适用环境**：测试环境（`.env.test`）优先；涉及外部回调、钉钉测试企业、千锤测试账号或 Redis 故障注入时须单独确认授权，**禁止在生产真实商户中写入脏流程或执行故障注入**
 - **关联资产**：[系统架构.md](../../docs/系统架构.md)、[业务错误码表.md](../../docs/业务错误码表.md)、[KB-SECURITY-001.md](KB-SECURITY-001.md)
 
@@ -13,9 +13,10 @@
 | 编号 | 集成对象 | 核心功能与容灾验证点 | 安全对抗对照 | 清理要求 |
 |---|---|---|---|---|
 | `INT-001` | SCRM 录音分析 | `VISIT_REPORT` / `DAILY_FOLLOWUP` 异步分析与 `requestId` 同参幂等 / 异参冲突拦截 | [KB-SECURITY-001.md](KB-SECURITY-001.md) `SEC-003` | 隔离测试 `requestId` |
-| `INT-002` | 钉钉工作台（DWS） | 脱敏配置读取、扫码会话创建（`ttl=600`）与状态轮询（`PENDING`/`EXPIRED`）、未绑定幂等解绑 | [KB-SECURITY-001.md](KB-SECURITY-001.md) `SEC-004` | 无持久化脏绑定 |
-| `INT-003` | 千锤专家与流程编排 | `dialog_process_*` 节点草稿创建/结构化 Schema 校验/删除闭环，及千锤专家只读连通与防凭据泄漏 | — | 按 `processId` 删草稿 |
+| `INT-002` | 钉钉工作台（DWS） | 脱敏配置读取、扫码会话创建（`ttl=600`）与成员标识校验、对话内按需行为授权（PAT）补权与自动续跑（`8020`）、写操作确认门控与两阶段审计、AppLink 改写、幂等解绑 | [KB-SECURITY-001.md](KB-SECURITY-001.md) `SEC-004` | 无持久化脏绑定 |
+| `INT-003` | 千锤专家与流程编排 | `dialog_process_*` 节点草稿创建/结构化 Schema 校验/删除闭环、千锤专家只读连通与防凭据泄漏、无人值守上下文 `qianchui_get_run_context` 静默调用 | [KB-SECURITY-001.md](KB-SECURITY-001.md) `SEC-007` | 按 `processId` 删草稿 |
 | `INT-004` | XXL-Job 调度中心 | Redis 缓存 Admin Cookie 失效后自动重登重试并复用新 Cookie（防 `#94232`，仅限测试环境） | [KB-SECURITY-001.md](KB-SECURITY-001.md) `SEC-005` | 删除测试定时任务 |
+| `INT-005` | 广告主授权（含小红书聚光） | 五大渠道顺位（百度/腾讯/抖音/快手/小红书聚光）、百度与小红书 10 分钟动态链接与禁撤权（`11004`）、小红书聚光 `missingScopes` 权限缺口提示 | — | 只读/不解绑存量 |
 
 ---
 
@@ -32,13 +33,15 @@
 
 ---
 
-### INT-002：钉钉工作台（DWS）配置、扫码会话与幂等解绑
-- **覆盖目标**：验证 DWS 后端 API 的配置查询、扫码授权生命周期及边界态幂等性（前端页面交互见 [KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) `MAN-010`）。
+### INT-002：钉钉工作台（DWS）配置、扫码会话、按需补权（PAT）与确认门控
+- **覆盖目标**：验证 DWS 后端 API 的配置查询、扫码授权生命周期、对话内按需行为授权（PAT）补权、写操作确认门控与两阶段审计（前端页面交互见 [KB-RELEASE-MANUAL-001.md](KB-RELEASE-MANUAL-001.md) `MAN-010`，排查口径见 [K-027](../../docs/已确认经验.md#k-027钉钉工作台dws五重交互确认门控pat-按需补权-8020-与两阶段审计排查口径)）。
 - **验收断言**：
   1. 已登录账号读取 DWS 配置详情成功且返回脱敏结构（无明文密钥）。
-  2. 创建扫码会话成功，返回有效 Base64 二维码图片数据及 `ttl = 600`；本人立即轮询返回 `PENDING`。
+  2. 创建扫码会话成功，返回有效 Base64 二维码图片数据及 `ttl = 600`；本人立即轮询返回 `PENDING`；扫码过程严格校验成员身份标识（防 `#94471`）。
   3. 轮询不存在或过期 `scanId` 返回 `EXPIRED`（空参返 `1001`）。
   4. 账号处于未绑定态时调用解绑接口，幂等返回成功不抛异常。
+  5. **PAT 按需补权与自动续跑**：触发 `exit=4` 缺权时服务端按会话生成加密待补权票据，`/api/v1/dws-auth/pat/session` 与 `/pat/status` 驱动扫码确认后自动续跑；无有效待确认票据调用 `/pat/session` 明确返回 **`8020`**（`DWS_PAT_TICKET_NOT_FOUND`）；正文普通文本提及行为授权文案不得自动渲染为按钮（防 `#94505`）。
+  6. **写操作确认门控与两阶段脱敏审计**：Web 写与高危命令缺 `--yes` 拦 `exit=2`、封禁命令拦 `exit=126`；每次执行后排空写入 `dws_operation_audit`（只读查询不产生冗余写审计，`arg_summary` 脱敏无明文令牌）；对话内钉钉专属链接自动改写为 AppLink。
 
 ---
 
@@ -56,8 +59,9 @@
   - [ ] Langfuse 核验仅调用当前有效的 `dialog_process_*` 工具（如 `dialog_process_get_template` / `dialog_process_save`），未调用已下线废弃工具；
   - [ ] 节点结构化 JSON 参数通过服务端校验，返回成功业务码及合法 `processId`；
   - [ ] 测后在获授权范围内通过 `dialog_process_delete` 删除该测试草稿并回读确认无残留。
-- **子场景 B（千锤专家只读连通与防泄漏）**：
-  - [ ] 对指定千锤专家发起只读查询对话，确认正常响应且返回正文、错误提示与非静默卡片中均无 `Third-Token` 或内部凭据泄漏（静默工具 `qianchui_get_mcp_token` / `qianchui_load_diagnosis_card` 仅在 Langfuse 可见）。
+- **子场景 B（千锤专家只读连通、防泄漏与无人值守上下文）**：
+  - [ ] 对指定千锤专家发起只读查询对话，确认正常响应且返回正文、错误提示与非静默卡片中均无 `Third-Token` 或内部凭据泄漏（静默工具 `qianchui_get_mcp_token`、`qianchui_get_run_context`、`qianchui_load_diagnosis_card` 仅在 Langfuse 可见）；
+  - [ ] 无人值守编排链路调用 `qianchui_get_run_context` 正确返回 `{mcpToken, sessionId, requestId}` JSON 且不落库、不透出 SSE（缺少 `mcpToken` 时明确报错）。
 
 ---
 
@@ -68,3 +72,12 @@
   1. 将 Redis 中缓存的 XXL-Job Admin Cookie 置为失效值后，立即调用定时任务创建接口（`/web/agent/api/v1/schedule/create`），接口应直接返回成功（`code = 8`），不向调用方透出 `XxlSsoException: not login`。
   2. 交叉核对 ELK `service-job` 日志：可见 `XxlJobClient` 识别到未登录 JSON 并自动触发重新登录与请求重试。
   3. 紧接着对该任务执行 `pause` 与 `delete`，均直接复用新 Cookie 成功且无重复登录日志，测试任务无残留。
+
+---
+
+### INT-005：广告主授权五大渠道与小红书聚光权限缺口提示
+- **覆盖目标**：验证 v1.16 二次发布新增的小红书聚光广告渠道授权、动态授权链接生命周期、撤权差异及权限缺口收敛展示。
+- **验收断言**：
+  1. **五渠道展示顺位**：接口与前端页签按固定顺位返回：**百度营销（`baidu`）→ 腾讯广告（`tencent`）→ 抖音巨量（`douyin`）→ 快手磁力（`kuaishou`）→ 小红书聚光（`xiaohongshu`）**。
+  2. **动态链接与撤权边界**：百度营销与小红书聚光通过上游动态签发一次性授权链接（10 分钟过期），调用撤权接口统一返回 **`11004`**（`AD_REVOKE_UNSUPPORTED`）；腾讯广告、抖音巨量、快手磁力支持撤权（测试时勿误撤存量正式授权）。
+  3. **小红书聚光权限缺口收敛**：上游 `extra.sourceDetails` 缺失核心权限时，接口正确收敛返回 `missingScopes`（不透传原始 `extra` / `sourceId`），前端账户列表清晰展示缺失权限提示，并在补权后支持正常跳转对话开展投放查询分析。

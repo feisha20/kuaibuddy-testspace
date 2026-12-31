@@ -20,7 +20,7 @@ v1.16 回归与发版过程中，大量阻塞并非新需求代码缺陷，而�
 - **核查动作**：
   1. 通过 PWTest MCP 核对 8 仓（`base`、`gateway`、`service-agent`、`web-agent`、`service-job`、`service-video`、`ui-kuai-buddy`、`ui-admin`）目标发布分支（`beta` / `dev1.xx`）关键修复提交是否全部合入；
   2. 核对预生产与生产变更顺序满足 **先预生产、后生产**（`K-015`），无预生产旧版本/旧 Skill 倒挂；
-  3. 确认本次发版关联的关键修复（如 `#94188` 沙箱续期、`#94232` XXL-Job 重登、`#94236` 语音 WS、`#94255` 音频核验）在测试与预生产分支均已对齐，未遗漏回合并。
+  3. 确认本次发版关联的关键修复（如 `#94188` 沙箱续期、`#94232` XXL-Job 重登、`#94236` 语音 WS、`#94255` 音频核验，及二次发布 `#94303`/`#94407` 压缩持久化与思考块裁剪、`#94325` 并发沙箱锁、`#93033` 断流分级、`#93817` 个人定时只读记忆、`#94471`/`#94505`/`#94506` DWS 与沙箱 DNS、`maxCompletionTokens`、小红书聚光、`workspaceScope` 与 `bloc` 合并）在测试与预生产分支均已对齐，未遗漏回合并。
 - **阻塞门槛**：存在关键 P0/P1 修复未合入 `beta` 或双环境版本倒挂 → 标为阻塞并先对齐分支。
 
 ### 检查 2：关键 Nacos 配置与跨环境一致性（严禁输出密文）
@@ -35,13 +35,15 @@ v1.16 回归与发版过程中，大量阻塞并非新需求代码缺陷，而�
   3. `web-agent.yaml`：
      - 实时语音参数 `voice.asr.max-frame-size`（如 `16KB`）、`voice.asr.idle-timeout`（如 `PT15S`）；
      - `dws.crypto.secret-key` 等加密密钥在共用库环境（如预生产与生产）保持一致，防止跨环境解密失败；
-  4. `sys_config`（业务库）：核实目标环境配置行齐全（例如 `env='test'` / `env='prod'` 无缺失）。
+     - 小红书聚光动态授权端点配置、多云对象存储（COS/OSS）配置，以及私有化部署模式与商业授权同步状态（`bloc`）；
+  4. `sys_config`（业务库）：核实目标环境配置行齐全（例如 `env='test'` / `env='prod'` 无缺失）；
+  5. **沙箱 DNS 基线（防 `#94506`）**：核查目标环境沙箱容器 `/etc/resolv.conf` 未配置丢包海外 DNS（`8.8.8.8` / `1.1.1.1`），见 [K-028](../../docs/已确认经验.md#k-028沙箱海外-dns88881111致-go-clidws高概率超时的排查与基线核验法)。
 
 ### 检查 3：受管模型目录、分组与价目完整性（对齐最新无 `env` 列结构）
 - **核查动作**（按 [common-queries.md](../../.agents/skills/kb-db-query/references/common-queries.md) 第 4 节只读查询，**禁查明文 `conn_api_key`**）：
   1. `managed_model_catalog`（`id = 1`）：确认 `defaultGroup`、`fallbacks.main`、`routing.followupKeys`（及按需 `routing.visionKeys`）指向的模型均在 `managed_model` 中为 `ENABLED` 且 `has_api_key = 1`；
-  2. 检查主力分组首选模型的已知风险（如 `k3.2-flash` 的 `32,000` 输出上限，参见 `K-018`），确认默认分组与测试账号绑定分组符合预期；
-  3. 检查 `managed_model` 中启用模型的高峰/闲时价目与倍率已同步，无意外缺价回退默认价。
+  2. 检查主力分组首选模型的已知风险（如 `k3.2-flash` 的 `32,000` 输出上限，参见 `K-018`），并核对 `conn_options` 中 `max-completion-tokens` 配置合理性（`<= context-window-size`）；
+  3. 检查 `managed_model` 中启用模型的高峰/闲时价目（私有化核对本地单价）与倍率已同步，无意外缺价回退默认价。
 
 ### 检查 4：专家与 Skill 配置漂移核对
 - **核查动作**（DBX 只读查询 `agents`、`agent_skills`）：
@@ -59,7 +61,7 @@ v1.16 回归与发版过程中，大量阻塞并非新需求代码缺陷，而�
 
 ### 检查 6：测试账号基线快照记录
 - **核查动作**：
-  1. 记录目标测试账号执行前的积分余额（`balance`、`todayConsumed`）、长期记忆条数（须 `< 100`）、存量定时任务 ID 与状态、存量个人 MCP 与个人 Skill 列表；
+  1. 记录目标测试账号执行前的积分余额（`balance`、`todayConsumed`）、长期记忆条数（须 `< 100`）、存量定时任务 ID 与状态、存量个人 MCP 与个人 Skill 列表；若存量个人 MCP 指向已不可达外部端点，提前标明或停用以防 `CASE-01` 掉工具击穿缓存（见 `K-017` 第 3 条）；
   2. 预留用于回滚与无损核验的基线快照，确保回归结束后 100% 清理干净。
 
 ---

@@ -70,8 +70,8 @@
   - 在 `CACHE-NEW-01` 完成后 1 分钟内，不传 `--session` 新开会话发送：
     `"用100字说明企业微信客户标签的作用（纯模型输出，不要调用任何工具或skill）。"`
 - **通过标准与诊断口径**：
-  - 若 `role=system` 中仍包含 `AgentStateStore session id: thread_...`（见 `K-017`），当前版本实测跨会话首步仅能命中 `system` 前半段（约 `9%–12%`），属于待优化基线；
-  - 当研发将 `session_state`（`threadId` 与日期）移出 `role=system` 实现全静态前缀后，**新会话 Turn 1 首步命中率应 ≥ 75%**（覆盖 `System Prompt + Tools Schema` 主体）。
+  - `2026-12-30` 测试环境 `#93585`（AgentScope `2026.12.28-2-kst`，已合入 v1.16 二次发布 `beta`）已将 `AgentStateStore session id` 移出 `role=system`，交互式新会话 Turn 1 首步实测命中率达 **`99.07%`**，新基线按 **≥ 75%** 验收（覆盖 `System Prompt + Tools Schema` 主体）；
+  - 若旧版本或定时任务独立 `system` 中仍包含动态 `session_state` 导致首步命中率停留在 `~2%–12%`，须对照 `messages[0]` 文本差异定位。
 
 ---
 
@@ -103,7 +103,7 @@
 
 ### CACHE-NEW-06（扩展）：上下文压缩后快照排除与丢失自愈缓存重建
 - **优先级**：P2（大上下文专项，可结合 `KB-SUITE-001` `CASE-02` 联动观测）
-- **测试目的**：验证触发 `compaction.trigger-tokens`（预生产 `400,000`）压缩后，`exclude_from_model_input` / `SUMMARY_RULE` 防止旧快照污染摘要；若历史快照被压缩移除（`lost=true`），压缩后首轮自动重注且次轮重建前缀缓存（命中率 **≥ 80%**）。
+- **测试目的**：验证触发 `compaction.trigger-tokens`（预生产 `400,000`）压缩后，`exclude_from_model_input` / `SUMMARY_RULE` 防止旧快照污染摘要，摘要以 `__compaction_summary__` 持久化（`#94303`）且后续追问不再触发重复压缩；动态尾部上限与冷启动/跨模型历史思考块裁剪（`#94407`）不引起额外重压与计费膨胀。若历史快照被压缩移除（`lost=true`），压缩后首轮自动重注且次轮重建前缀缓存（命中率 **≥ 80%**）。
 
 ---
 

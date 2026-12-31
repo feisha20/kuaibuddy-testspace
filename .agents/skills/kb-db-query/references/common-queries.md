@@ -103,7 +103,7 @@ GROUP BY record_type;
 
 用途：排查受管模型目录启用后的主/备/视觉/追问模型价格、峰谷配置、分组倍率与绑定修订号。**禁止查询明文 `conn_api_key`，仅检查是否已配置。**
 
-> **表结构提醒（`2026-12-25` 核对 `base@ff4e1b89`）**：受管模型 5 张表已移除 `env` 列（`managed_model_catalog` 固定单行 `id = 1`）。查询不熟悉或老版本环境前，先用 `dbx_describe_table` 核实列名。
+> **表结构提醒（`2026-12-31` 核对 `base@5f3b3b99`）**：受管模型 5 张表已移除 `env` 列（`managed_model_catalog` 固定单行 `id = 1`）。查询不熟悉或老版本环境前，先用 `dbx_describe_table` 核实列名。
 
 ```sql
 -- 4a. 模型价目与连接配置概况（隐藏凭据明文）
@@ -126,6 +126,7 @@ SELECT
   conn_base_url,
   conn_request_model_name,
   conn_vision,
+  conn_options,
   (conn_api_key IS NOT NULL AND conn_api_key <> '') AS has_api_key
 FROM managed_model
 ORDER BY provider ASC, model_name ASC
@@ -155,6 +156,8 @@ FROM managed_model_catalog
 WHERE id = 1
 LIMIT 10;
 ```
+
+> **私有化部署（`bloc`）扩展提示**：独立库 `kuaibuddy-168168`（`buddy_agent`）另含集团管理员表 `bloc_admin`（只读查询**严禁读取密码哈希字段**）与审计日志表 `bloc_log`（可按 `action` / `target_comp_id` / `operation_id` 检索，核对 `GIFT_POINTS` 与模型写操作记录）。
 
 ## 5. 共享库专家环境归属核对
 

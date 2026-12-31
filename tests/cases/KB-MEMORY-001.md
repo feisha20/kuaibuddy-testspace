@@ -4,7 +4,7 @@
 - **所属模块**：公司成员长期记忆（`user_memory` / Agent 工具 / Web 长期记忆管理）
 - **优先级**：P0 / P1 / P2（按具体用例标注）
 - **关联任务**：无（跨会话召回冒烟已纳入 [KB-SUITE-001](KB-SUITE-001.md) `CASE-03`，本文件用于长期记忆全接口/UI/边界深测）
-- **需求依据**：基于 `kuaibuddy-projects` v1.16 `beta` 分支源码核对（`base@ff4e1b89`、`service-agent@09709311`、`web-agent@20ae034e`、`ui-kuai-buddy@af59d06c`），关联 [业务错误码全量映射](../../docs/业务错误码表.md) 与 [K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)
+- **需求依据**：基于 `kuaibuddy-projects` v1.16 二次发布 `beta` 分支源码核对（`base@5f3b3b99`、`service-agent@92765f95`、`web-agent@30486a81`、`ui-kuai-buddy@c817fbce`），关联 [业务错误码全量映射](../../docs/业务错误码表.md) 与 [K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)
 - **参考模板**：[_template.md](_template.md)
 
 ---
@@ -16,7 +16,7 @@
    - 默认容量上限 `agent.memory.max-records = 100`；v1.16 错误码为 **`USER_MEMORY_UNAVAILABLE(4057)`**、**`USER_MEMORY_NOT_FOUND(4058)`**、**`USER_MEMORY_CAPACITY_EXCEEDED(4059)`**（*注：早期 `beta@6deda08` 曾为 `4055–4057`，v1.16 插入视频码 `4055–4056` 后顺延*）。
 2. **Agent 对话侧**：
    - 启用门禁：`UserMemoryService.resolveAccess`（`#93817` / `dev1.16@9b0325fd` 起分级）——交互式会话为 `READ_WRITE`（挂载 `memory_save` / `memory_read` / `memory_delete`），成员自建定时任务为 `READ_ONLY`（仅挂载只读 `memory_read` 与只读索引，不暴露写删能力），团队定时任务及 `#93817` 前版本（含公共数据执行 `Execution`）为 `DISABLED`（不装配 `memory_*` 工具）。
-   - **增量快照注入（`#93803`，见 [K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)）**：`role=system` 保持静态规则；`AccountContextSnapshotMiddleware` 将 `## 长期记忆索引` 封装为合成用户消息 `<account_context_snapshot>` 增量注入（同轮写入记忆后不破坏前置 Prompt Cache；定时会话仅输出空占位行「当前无可见的长期记忆索引。」且不加载真实个人记忆）。
+   - **增量快照注入与偏好召回（`#93803` / `#93817`，见 [K-017](../../docs/已确认经验.md#k-01793803-增量快照缓存机制收益边界及-harnesssession-state--个人-mcp-抖动瓶颈)）**：`role=system` 保持静态规则；`AccountContextSnapshotMiddleware` 将 `## 长期记忆索引`（含增强的 `feedback` 偏好快照内联）封装为合成用户消息 `<account_context_snapshot>` 增量注入，同轮写入记忆后不破坏前置 Prompt Cache。团队定时任务及 `#93817` 前版本仅输出空占位行「当前无可见的长期记忆索引。」且不加载真实个人记忆；`#93817` 后成员自建个人定时任务支持只读索引与偏好快照召回（禁写删）。
    - 工具：`memory_read(ids?)`、`memory_save(id?, memory_type, summary, content, replace_ids?)`（`REQUIRES_NEW` 独立事务，支持原子合并）、`memory_delete(id)`。
 3. **Web 管理端与前端 UI**：
    - 接口：`GET /web/agent/api/v1/memory/list`（`Cache-Control: no-store`，按 `updatedAt DESC, id DESC`）、`POST /web/agent/api/v1/memory/save`（清空 `sourceSessionId` / `sourceRunId`）、`POST /web/agent/api/v1/memory/delete`。

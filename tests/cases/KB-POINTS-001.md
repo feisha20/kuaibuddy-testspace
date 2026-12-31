@@ -11,7 +11,7 @@
 
 ## 口径与依据说明（三类来源严格区分）
 
-1. **源码已实现逻辑**（核对日期 `2026-12-04`）：
+1. **源码已实现逻辑**（初版核对 `2026-12-04`，已于 `2026-12-31` 同步至 v1.16 二次发布 `beta` 基线：`base@5f3b3b99`、`service-agent@92765f95`、`web-agent@30486a81`、`ui-admin@9bb1927b`）：
    - `base`（`origin/beta@f2016d3`）：`ManagedModelCatalog.java`（`callPrice()`、`CallPrice.cost()`、`CallPrice.multiplier()`）、`ManagedModelStore.java`、`PointsCalculator.java`
    - `service-agent`（`origin/beta@319cbcb6`）：`ManagedModelRoutingService.java`、`ManagedModelMiddleware.java`、`ManagedModelCall.java`、`PointsMiddleware.java`、`PointsUsageCalculator.java`、`PointsSettlementServiceImpl.java`、`PointsAccountServiceImpl.java`、`VisionTool.java`、`FollowupSuggestions.java`
    - `web-agent`（`origin/beta@c585d77`）：`ModelCostPublication.java`、`ModelManagementService.java`、`PlatformModelAdminController.java`
@@ -247,7 +247,7 @@
 
 ### MP-008：【法定节假日闲时 × 成本倍率】开启「法定节假日闲时」优先按 `OFF_PEAK` 计费
 
-- **优先级**：P1
+- **优先级**：P1（**仅适用于线上 SaaS**；私有化部署已移除未接通的节假日闲时开关，库内 `is_holiday_off_peak_enabled` 固定为 `false`）
 - **前置条件**：
   1. 确认测试当天（`Asia/Shanghai` 日期）在同步的节假日日历 `managed_model_catalog.config.holidays[当年]` 中（或由总后台同步接口注入当天为测试节假日；若非节假日且无权限造节假日数据，本用例标记 **阻塞**）。
   2. `M1` 当天不命中周内闲时窗口（确保平日该时段原本应走高峰），成本倍率 = `0.5`，`G_TEST` 分组倍率 = `1.0`。
@@ -275,6 +275,7 @@
 | 1 | 页面操作 | 在工作台新建对话发送测试提示词，等待回复结束，记录 `run_id` | 测试提示词 | 助手正常完成回复（实际由 `M_PUB` 响应），前端无中断报错 | `ManagedModelMiddleware.java` |
 | 2 | 后台核对 | 查询 `run_id` 的 `session_model_call_usage` 与 `points_consumption_record`（并可按 `runId` 查 Langfuse 确认 `M_FAIL` 尝试次数） | `run_id` | ① **`M_FAIL` 零扣费**：库中不存在 `M_FAIL` 的计费行或 `DEDUCT` 流水；② **`M_PUB` 扣费**：`model_id = M_PUB`，`pricing_basis` 中 **`role = "PUBLIC_MAIN"`**、`groupId = null`、**`costMultiplier` = `M_PUB` 自身成本倍率**（如 `0.4`）、**`routeMultiplier = 2.0`（沿用所属分组 `G_TEST` 的倍率）**、`model_multiplier = 0.4 × 2.0 = 0.8`；③ 实扣积分按 `M_PUB` 单价 × `25` × `0.8` 计算 | `ManagedModelRoutingService.java#L76-L79`、`2026-11-27` 实测已对齐 |
 | 3 | 页面+后台 | 恢复 `M_FAIL` 为正常连接并设 `M_FAIL` 成本倍率 = `1.0`（或在 `G_TEST` 加入正常组内模型 `M1` 排在首位），在同一会话发送第 2 轮对话 | 同会话第 2 轮 | `PUBLIC_MAIN` 兜底成功**不写入会话粘性 `pin`**，第 2 轮恢复优先走组内模型而非锁死在 `M_PUB` | `ManagedModelRoutingService.RouteSnapshot.succeeded()` |
+| 4 | 故障注入（按需） | **流式中断分级（`#93033`，见 [K-026](../../docs/已确认经验.md#k-026模型流式中断-4062-分级收口无头定时纯思考期有界缓冲切备及-mock-故障注入验证法)）**：用 Mock SSE + TCP RST 代理分别注入「交互已吐正文后断流」与「无头/定时纯思考期空流断流」 | 模拟 RST | 交互已吐正文断流返 `4062`（不切备、不冷却、写续跑短记忆）；无头/定时纯思考期断流丢弃脏思考并无缝切备（失败调用零扣费） | `ManagedModelCall` / `RunEventPipeline` |
 
 - **证据要求**：保存 Langfuse 切模轨迹（若有权限）、数据库 `session_model_call_usage` 与 `points_consumption_record` 记录。
 - **清理**：删除或恢复 `M_FAIL` 连接、恢复「主对话兜底」与 `M_PUB` 倍率、恢复 `G_TEST`。
@@ -382,6 +383,17 @@
 
 - **证据要求**：保存多步调用流水守恒表格、低余额拦截截图/SSE/流水零扣费证明、`pricing_basis = NULL` 对照记录。
 - **清理**：为低余额测试账号补回初始测试积分，恢复测试倍率与分组配置。
+
+---
+
+### MP-015：【模型连接单次最大输出配置与私有化计费边界】`maxCompletionTokens` 校验透传与 `bloc` 本地改价
+
+- **优先级**：P1
+- **覆盖目标**：验证 v1.16 二次发布新增的模型连接级 `maxCompletionTokens` 跨字段校验与透传生效，以及私有化部署下本地改价与正整数积分约束。
+- **验收断言**：
+  1. **`maxCompletionTokens` 跨字段校验**：在管理后台模型连接弹窗中填写 `maxCompletionTokens > contextWindowSize` 或非法负数/`> 10,000,000` 时被前端与后端（`ConnectionOptions.applyUpdate`）拦截；合法正整数成功保存至 `managed_model.conn_options`（键名 `max-completion-tokens`），留空保留原值、传 `0` 清空。
+  2. **透传生效与录音分析隔离**：主对话请求透传 `maxCompletionTokens`（可用可控值或抓包核实）；独立通话录音分析（`AnalysisBudget`）显式置空连接级 `maxCompletionTokens`，仅受自身 `outputTokens` 控制。
+  3. **私有化部署计费差异（`bloc`）**：集团管理后台 `/bloc/models` 通过本地 `save-price` 维护单价（不暴露云端 `/publish-cost`），无节假日闲时开关；默认元转积分系数为 `100`（区别于线上 SaaS Nacos 的 `25`）；基础积分与集团赠分严格校验为正整数（禁止非零小数）。
 
 ---
 

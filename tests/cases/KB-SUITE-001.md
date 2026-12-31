@@ -3,7 +3,7 @@
 - 状态：演进中（持续补充）
 - 所属模块：KuaiBuddy 全功能回归
 - 优先级：P1
-- 适用环境：`test`（测试）／`preprod`（预生产）／`prod`（生产，需单独授权）
+- 适用环境：`test`（测试）／`preprod`（预生产）／`bloc`（私有化部署）／`prod`（生产，需单独授权）
 
 ## 1. 测试集定位
 本测试集用于沉淀 KuaiBuddy 核心能力的**跨环境可复用测试用例**，覆盖多轮对话、Skill 与工具调用、缓存命中率、记忆、MCP 连接器及异常边界等场景。所有 Case 均采用环境参数化设计，不绑定单一环境或写死特定 Run 结果。
@@ -18,6 +18,7 @@
 | :--- | :--- | :--- | :--- |
 | **测试环境 (`test`)** | `.env.test` | `test` | 日常开发自测与回归 |
 | **预生产环境 (`preprod`)** | `.env.preprod` | `prd` | 发布前验证（与生产共用 Langfuse 观测） |
+| **私有化部署 (`bloc`)** | `.env.bloc` | 无（强制关闭） | 独立库 `kuaibuddy-168168` + ELK `bloc` 组，服务端使用 `no-op tracer` |
 | **生产环境 (`prod`)** | `.env.prod` | `prd` | 仅在获明确授权后执行，注意配额与数据脱敏 |
 
 **通用前置检查**：
@@ -158,7 +159,7 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
   - **框架估算口径说明（已核实）**：
     - 后端框架使用 `mixed-text-2.5chars-media-2048-v1`（纯文本按 **2.5 字符 = 1 token**）进行本地静态估算，在每轮 `context_build` SSE 事件中输出 `estimatedInputTokens`。
     - `trigger-tokens` **仅统计对话历史消息**，不包含第 1 轮基准固定开销（System Prompt + Tools Schema + 运行时上下文，预生产约 `33,500` 估算 tokens）。
-    - **禁止使用纯随机 ASCII 乱码填充**：随机乱码在 BPE 分词下的密度（~1.44 字符/token）远高于日常业务文本，会导致模型实际 `total_in` 虚高至配置值的 ~1.7 倍；本用例固定采用结构化**中文 + JSON 仿真业务日志**。
+    - **禁止使用纯随机 ASCII 乱码填充**：随机乱码在 BPE 分词下的密度（~1.44 字符/token）远高于日常业务文本，会导致模型实际 `total_in` 虚高至配置值的 ~1.7 倍；本用例固定采用结构化**中文 + JSON 仿真业务日志**（另据 `#94303` 实测，`ContextTokenEstimator` 对纯中文明显低估，请勿单独改用纯中文期望精确触阈，详见 [K-022](../../docs/已确认经验.md#k-022上下文压缩compactionconfig仅计历史-25-字符token-估算边界高熵文本风险与四维可观测判据)）。
 
 | 轮次 | 场景类型 | 固定输入提示词（Exact Prompt，执行时不可自由改写） | 预期交互行为 | 预期双口径观测指标（`events.json` + Langfuse `LF_ENV`） |
 | :--- | :--- | :--- | :--- | :--- |
@@ -170,8 +171,9 @@ KB_ENV_FILE=<ENV_FILE> node .agents/skills/kb-test-execution/scripts/kb_e2e.js s
 - **通过标准（双口径验收）**：
   1. 未达 `trigger-tokens` 前不提前触发按条数压缩（当 `trigger-messages == 0` 时）。
   2. 当 `events.json` 历史估算（`estimatedInputTokens - EST_BASE`）首次达到 `trigger-tokens` 时精准触发 `transforms: ["history_compaction"]`，压缩后 `total_in` 显著回落，不报 `ContextBudgetExceededException`（`BizCode 4054`）。
-  3. 第 1 轮植入的 3 个关键实体 100% 准确保留，无丢失或篡改。
-  4. 校验轮 B 的 Prompt Cache 命中率恢复至 **≥ 80%**。
+  3. 压缩摘要以 `__compaction_summary__` 持久化生效，校验轮 A 与校验轮 B **不再触发重复压缩**（防 `#94303` / `#94407`）。
+  4. 第 1 轮植入的 3 个关键实体 100% 准确保留，无丢失或篡改。
+  5. 校验轮 B 的 Prompt Cache 命中率恢复至 **≥ 80%**。
 
 ---
 
