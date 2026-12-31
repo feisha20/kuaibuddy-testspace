@@ -434,7 +434,7 @@ def validate_operation(op):
             require(isinstance(data[field], str) and data[field].strip(), f'{field} 不能为空。')
     for field in ('pri', 'severity'):
         if field in data:
-            require(type(data[field]) is int and data[field] in {1, 2, 3, 4}, f'{field} 范围为1至4。')
+            require(type(data[field]) is int and data[field] in {1, 2, 3, 4, 5}, f'{field} 范围为1至5。')
     for field in ('precondition', 'desc', 'assignedTo', 'responsible', 'owner', 'estStarted', 'deadline'):
         if field in data:
             require(isinstance(data[field], str), f'{field} 必须为字符串。')

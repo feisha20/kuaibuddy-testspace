@@ -572,6 +572,21 @@ class WorkflowTests(unittest.TestCase):
         bug = {'key': 'bug-1', 'action': 'bug.create', 'data': {'productID': 1, 'title': '接口500', 'openedBuild': ['trunk'], 'steps': '执行后500，预期200'}}
         self.assertTrue(self.apply(task, bug)['ok'])
 
+    def test_Bug严重等级与优先级支持1至5且拒绝越界(self):
+        op = {'key': 'sev5-bug', 'action': 'bug.create', 'data': {
+            'productID': 1, 'title': 'UI优化', 'openedBuild': ['trunk'], 'steps': '模拟步骤',
+            'severity': 5, 'pri': 5, 'type': 'ui_optimization'}}
+        self.assertTrue(self.apply(op)['ok'])
+        self.assertEqual(self.client.writes[0][2]['severity'], 5)
+        self.assertEqual(self.client.writes[0][2]['pri'], 5)
+        for field in ('severity', 'pri'):
+            for invalid in (0, 6):
+                bad = copy.deepcopy(op)
+                bad['data'][field] = invalid
+                with self.assertRaises(qa.QAError) as ctx:
+                    qa.validate_operation(bad)
+                self.assertIn(f'{field} 范围为1至5。', str(ctx.exception))
+
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
